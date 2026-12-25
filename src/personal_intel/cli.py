@@ -11,9 +11,11 @@ from typing import Any
 
 from .adapters.base import SourceAdapter
 from .adapters.bilibili_adapter import BilibiliPublicAdapter
+from .adapters.cn_jobs_adapter import CnOfficialJobsAdapter
 from .adapters.fixture_adapter import FixtureAdapter
 from .adapters.google_news_adapter import GoogleNewsRssAdapter
 from .adapters.hn_adapter import HackerNewsAdapter
+from .adapters.juejin_adapter import JuejinPublicAdapter
 from .adapters.reddit_adapter import RedditPublicAdapter
 from .adapters.rss_adapter import RssOpmlAdapter
 from .adapters.social_mcp_adapter import SocialMcpAdapter, StdioSocialMcpClient
@@ -60,13 +62,39 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
         if v2ex_cfg.get("enabled", False):
             adapters.append(
                 V2exPublicAdapter(
-                    nodes=list(v2ex_cfg.get("nodes", ["jobs", "programmer"])),
+                    nodes=list(v2ex_cfg.get("nodes", ["jobs", "programmer", "career"])),
                     timeout_seconds=int(v2ex_cfg.get("timeout_seconds", 10)),
                     lookback_hours_override=(
                         int(v2ex_cfg["lookback_hours"])
                         if v2ex_cfg.get("lookback_hours") is not None
                         else 72
                     ),
+                )
+            )
+        cn_jobs_cfg = settings.get("cn_official_jobs", {})
+        if cn_jobs_cfg.get("enabled", False):
+            adapters.append(
+                CnOfficialJobsAdapter(
+                    portals=cn_jobs_cfg.get("portals"),
+                    keywords=cn_jobs_cfg.get("keywords"),
+                    timeout_seconds=int(cn_jobs_cfg.get("timeout_seconds", 12)),
+                    max_age_days=int(cn_jobs_cfg.get("max_age_days", 90)),
+                    intern_campus_only=bool(cn_jobs_cfg.get("intern_campus_only", True)),
+                    page_size=int(cn_jobs_cfg.get("page_size", 10)),
+                )
+            )
+        juejin_cfg = settings.get("juejin", {})
+        if juejin_cfg.get("enabled", False):
+            adapters.append(
+                JuejinPublicAdapter(
+                    queries=juejin_cfg.get("queries"),
+                    timeout_seconds=int(juejin_cfg.get("timeout_seconds", 12)),
+                    lookback_hours_override=(
+                        int(juejin_cfg["lookback_hours"])
+                        if juejin_cfg.get("lookback_hours") is not None
+                        else 72
+                    ),
+                    limit_per_query=int(juejin_cfg.get("limit_per_query", 15)),
                 )
             )
         hn_cfg = settings.get("hackernews", {})

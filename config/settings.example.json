@@ -20,9 +20,36 @@
   },
   "v2ex": {
     "enabled": true,
-    "nodes": ["jobs", "programmer"],
+    "nodes": ["jobs", "programmer", "career"],
     "timeout_seconds": 10,
     "lookback_hours": 72
+  },
+  "cn_official_jobs": {
+    "enabled": true,
+    "portals": [
+      "xiaohongshu_campus",
+      "kuaishou_campus",
+      "tencent_campus",
+      "tencent_careers",
+      "meituan_campus"
+    ],
+    "keywords": ["CUDA", "推理", "算子"],
+    "timeout_seconds": 12,
+    "max_age_days": 90,
+    "intern_campus_only": true,
+    "page_size": 10
+  },
+  "juejin": {
+    "enabled": true,
+    "queries": [
+      "CUDA",
+      "vLLM",
+      "AI Infra 实习",
+      "大模型 推理 面经"
+    ],
+    "timeout_seconds": 12,
+    "lookback_hours": 72,
+    "limit_per_query": 15
   },
   "hackernews": {
     "enabled": true,

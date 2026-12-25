@@ -75,7 +75,7 @@ def parse_v2ex_topics(
                 source_key=source_key,
                 platform="v2ex",
                 post_id=post_id,
-                lane="career" if node == "jobs" else "unclassified",
+                lane="career" if node in ("jobs", "career") else "unclassified",
                 region="cn_mainland",
                 title=title,
                 author=author,
@@ -109,7 +109,7 @@ class V2exPublicAdapter(SourceAdapter):
         timeout_seconds: int = 10,
         lookback_hours_override: int | None = 72,
     ) -> None:
-        self._nodes = nodes or ["jobs", "programmer"]
+        self._nodes = nodes or ["jobs", "programmer", "career"]
         self._fetcher = fetcher or self._default_fetch
         self._timeout = timeout_seconds
         self._lookback_hours_override = lookback_hours_override

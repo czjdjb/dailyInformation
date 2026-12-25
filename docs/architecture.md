@@ -22,7 +22,8 @@
    - **并发 OPML/RSS/Atom（`RssOpmlAdapter`）**：22 个实测连通公开源（10 个推理/算子框架 Releases 直通、6 个一线工程博客、2 个 arXiv、4 个 TrendRadar 中文科技热点 RSS：量子位/InfoQ/OSCHINA/IT之家），原生支持 `rsshub://` 协议前缀（未配置 `rsshub_base_url` 时 0 内存自动跳过）。
    - **Horizon 多平台扩展**：`HackerNewsAdapter`（Algolia 公开 JSON）、`GoogleNewsRssAdapter`（中英双语 RSS 检索）、`RedditPublicAdapter`（仅技术前沿、默认禁用防代理出口 403/429，支持原生 JSON 或 `rsshub://`）。
    - **TrendRadar 趋势扩展**：`GitHubTrendingAdapter`（每日综合/Python/C++ + 每周 CUDA 榜，关键词过滤防灌水）。
-   - **国内社区免登录只读**：`V2exPublicAdapter`（`jobs`/`programmer` 节点）与 `BilibiliPublicAdapter`（免登录公开热门与科技/知识区 `newlist`，遇风控 `code=-352` 立即优雅阻断，0 浏览器、0 Cookie、0 写入）。
+   - **国内官方校招/实习直采（`CnOfficialJobsAdapter`）**：纯标准库 HTTP JSON 直连 4 家实测免登录官方招聘官网（小红书练习生/2027 校招、快手留用实习、腾讯 `join.qq.com` 校招 + `careers.tencent.com`、美团北斗实习），0 登录、0 Cookie、0 中介广告，默认仅保留国内实习/校招 AI Infra 与算子岗，且不同官方 JD 绝不被聚簇误合并。
+   - **国内社区免登录只读**：`JuejinPublicAdapter`（稀土掘金按最新发布排序抓取国内面经与 CUDA/vLLM 实战）、`V2exPublicAdapter`（`jobs`/`programmer`/`career` 三节点）与 `BilibiliPublicAdapter`（免登录公开热门与科技/知识区 `newlist`，遇风控 `code=-352` 立即优雅阻断，0 浏览器、0 Cookie、0 写入）。
    - **双站最小化只读助手 1.7.3（`SocialMcpAdapter`）**：保留小红书与知乎已验证安全的只读最小化浏览器方案（发现页推荐流漏斗 + 搜索补盲 + 评论预览），不引入带写入能力的 `OpenCLI`。
 3. **清洗与规则初筛层**：
    - 纯本地 0 模型消耗，按 `platform:post_id` 去重、分 `career`（严格仅中国大陆）/`frontier`（全球中英文）、初标推广证据并从 `config/topics.example.json` 热加载 22 类细分话题词典。

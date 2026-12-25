@@ -16,9 +16,11 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from personal_intel.adapters.bilibili_adapter import BilibiliPublicAdapter
+from personal_intel.adapters.cn_jobs_adapter import CnOfficialJobsAdapter
 from personal_intel.adapters.fixture_adapter import FixtureAdapter
 from personal_intel.adapters.google_news_adapter import GoogleNewsRssAdapter
 from personal_intel.adapters.hn_adapter import HackerNewsAdapter
+from personal_intel.adapters.juejin_adapter import JuejinPublicAdapter
 from personal_intel.adapters.reddit_adapter import RedditPublicAdapter
 from personal_intel.adapters.rss_adapter import FeedSpec, RssOpmlAdapter, parse_feed_xml, parse_opml, resolve_rsshub_url
 from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter
@@ -1551,6 +1553,203 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.assertEqual(cli_main(["--settings", str(local_cfg), "feedback-reset"]), 0)
         with IntelStore(self.db_path) as store:
             self.assertEqual(len(store.list_feedback_weights()), 0)
+
+    # 验收 18：国内大厂官方校招实习公开适配器（红/快/腾/美）+ 稀土掘金最新面经适配器
+    def test_18_cn_official_jobs_and_juejin_adapter(self) -> None:
+        now_ts = 1798192800  # 2026-12-25T18:00:00+08:00
+        xhs_jobs_json = json.dumps(
+            {
+                "data": {
+                    "list": [
+                        {
+                            "positionId": "20173",
+                            "positionName": "大模型推理引擎研发工程师（练习生）",
+                            "workplace": "北京市，上海市",
+                            "publishTime": "2026-12-25",
+                            "duty": "研发面向 LLM/MLLM 的推理服务框架，并行计算与算子优化。",
+                        },
+                        {
+                            "positionId": "22056",
+                            "positionName": "【2027校招】大模型推理加速研发工程师",
+                            "workplace": "北京市，杭州市",
+                            "publishTime": "2026-12-22",
+                            "duty": "参与 rLLM 推理框架、KV Router 与 PD 分离建设。",
+                        },
+                        {
+                            "positionId": "99999",
+                            "positionName": "海外新加坡推理研发工程师",
+                            "workplace": "新加坡",
+                            "publishTime": "2026-12-25",
+                            "duty": "CUDA inference optimization in Singapore.",
+                        },
+                    ]
+                }
+            },
+            ensure_ascii=False,
+        )
+        ks_jobs_json = json.dumps(
+            {
+                "code": 0,
+                "result": {
+                    "list": [
+                        {
+                            "id": "12142",
+                            "name": "【留用实习】AIGC推理系统开发工程师",
+                            "positionNatureCode": "intern",
+                            "workLocationName": "北京",
+                            "description": "CUDA 编程、算子优化与内存管理。",
+                            "updateTime": (now_ts - 86400 * 5) * 1000,
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+        mt_jobs_json = json.dumps(
+            {
+                "data": {
+                    "list": [
+                        {
+                            "jobUnionId": "4348833221",
+                            "name": "【基座大模型北斗实习】大模型训练研究",
+                            "cityList": [{"name": "北京市"}],
+                            "jobDuty": "写过 CUDA kernel，熟悉 Megatron/DeepSpeed。",
+                            "refreshTime": (now_ts - 86400 * 10) * 1000,
+                        },
+                        {
+                            "jobUnionId": "4674803176",
+                            "name": "训练系统专家",
+                            "cityList": [{"name": "北京市"}],
+                            "jobDuty": "需要 5 年以上团队管理与大规模分布式训练系统经验。",
+                            "refreshTime": (now_ts - 86400 * 10) * 1000,
+                        },
+                    ]
+                }
+            },
+            ensure_ascii=False,
+        )
+        tc_campus_json = json.dumps(
+            {
+                "status": 0,
+                "data": {
+                    "positionList": [
+                        {
+                            "postId": "1274481034578500660",
+                            "positionTitle": "混元-新一代大模型分布式训练基础框架研究",
+                            "bgs": "TEG",
+                            "workCities": "北京",
+                            "projectName": "青云计划-应届生",
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+
+        def _jobs_fetcher(url: str, _method: str, _body: Any, _hdr: Any, _timeout: int) -> str:
+            if "xiaohongshu.com" in url:
+                return xhs_jobs_json
+            if "kuaishou.cn" in url:
+                return ks_jobs_json
+            if "meituan.com" in url:
+                return mt_jobs_json
+            if "join.qq.com" in url:
+                return tc_campus_json
+            return "{}"
+
+        jobs_adapter = CnOfficialJobsAdapter(
+            portals=["xiaohongshu_campus", "kuaishou_campus", "tencent_campus", "meituan_campus"],
+            keywords=["推理"],
+            fetcher=_jobs_fetcher,
+            intern_campus_only=True,
+        )
+
+        juejin_json = json.dumps(
+            {
+                "err_no": 0,
+                "err_msg": "success",
+                "data": [
+                    {
+                        "result_model": {
+                            "article_info": {
+                                "article_id": "7682634449857544219",
+                                "title": "字节 AI Infra 推理实习一面面经（CUDA + vLLM）",
+                                "brief_content": "考察 warp divergence、PagedAttention 与 KV cache 显存估算。",
+                                "ctime": str(now_ts - 3600),
+                                "digg_count": 32,
+                                "comment_count": 8,
+                                "view_count": 900,
+                            },
+                            "author_user_info": {"user_id": "u_jj_01", "user_name": "推理求职同学"},
+                        }
+                    },
+                    {
+                        "result_model": {
+                            "article_info": {
+                                "article_id": "6850418120595603463",
+                                "title": "2021秋招陈年面经合集",
+                                "brief_content": "CUDA 面试题整理。",
+                                "ctime": "1594916895",
+                                "digg_count": 100,
+                                "comment_count": 20,
+                                "view_count": 5000,
+                            },
+                            "author_user_info": {"user_id": "u_jj_old", "user_name": "老文章作者"},
+                        }
+                    },
+                    {
+                        "result_model": {
+                            "article_info": {
+                                "article_id": "7682634449857544999",
+                                "title": "北美硅谷 CUDA Intern 面经与 H1B 抽签",
+                                "brief_content": "Bay Area USA GPU internship interview.",
+                                "ctime": str(now_ts - 3600),
+                                "digg_count": 50,
+                                "comment_count": 5,
+                                "view_count": 1200,
+                            },
+                            "author_user_info": {"user_id": "u_jj_us", "user_name": "海外同学"},
+                        }
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+        juejin_adapter = JuejinPublicAdapter(
+            queries=["AI Infra 实习"],
+            fetcher=lambda _u, _b, _t: juejin_json,
+        )
+
+        normal_mem = MemoryStatus(memory_load_pct=65.0, total_phys_mb=16384.0, avail_phys_mb=5000.0)
+        res = run_collection(
+            settings=self.settings,
+            adapters=[jobs_adapter, juejin_adapter],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            captured_at="2026-12-25T18:30:00+08:00",
+        )
+        self.assertEqual(res["overall_status"], "ok")
+        # 保留：小红书2个国内校招实习 + 快手1个 + 腾讯校招1个 + 美团北斗实习1个 + 掘金1篇最新国内面经 = 6条
+        # 排除：小红书新加坡海外岗、美团社招专家岗、掘金2021旧文、掘金北美硅谷海外面经
+        self.assertEqual(res["total_items_in_day"], 6)
+        with IntelStore(self.db_path) as store:
+            p_xhs1 = store.get_post("xiaohongshu_campus:20173")
+            p_xhs2 = store.get_post("xiaohongshu_campus:22056")
+            self.assertIsNotNone(p_xhs1)
+            self.assertIsNotNone(p_xhs2)
+            assert p_xhs1 is not None and p_xhs2 is not None
+            # 同公司两个不同官方岗位绝不聚簇误合并
+            self.assertNotEqual(p_xhs1.cluster_id, p_xhs2.cluster_id)
+            self.assertEqual(p_xhs1.cluster_role, "primary")
+            self.assertEqual(p_xhs2.cluster_role, "primary")
+            self.assertIsNone(store.get_post("xiaohongshu_campus:99999"))
+            self.assertIsNone(store.get_post("meituan_campus:4674803176"))
+            self.assertIsNotNone(store.get_post("kuaishou_campus:12142"))
+            self.assertIsNotNone(store.get_post("tencent_campus:1274481034578500660"))
+            self.assertIsNotNone(store.get_post("juejin:7682634449857544219"))
+            self.assertIsNone(store.get_post("juejin:6850418120595603463"))
+            self.assertIsNone(store.get_post("juejin:7682634449857544999"))
 
 
 if __name__ == "__main__":

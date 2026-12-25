@@ -278,6 +278,12 @@ def screen_item(
             "maimai",
             "v2ex",
             "bilibili",
+            "juejin",
+            "xiaohongshu_campus",
+            "kuaishou_campus",
+            "tencent_campus",
+            "tencent_careers",
+            "meituan_campus",
             "qbitai",
             "infoq",
             "oschina",
@@ -318,9 +324,24 @@ def screen_item(
             item.evidence_type = "promo"
     elif soft_hit or item.truncated:
         item.review_status = "needs_llm_review"
-    elif item.platform in ("github", "arxiv") or (item.lane == "frontier" and not existing_signals):
+    elif item.platform in (
+        "github",
+        "arxiv",
+        "xiaohongshu_campus",
+        "kuaishou_campus",
+        "tencent_campus",
+        "tencent_careers",
+        "meituan_campus",
+    ) or (item.lane == "frontier" and not existing_signals):
         item.review_status = "clear_pass"
-        if item.evidence_type == "unknown" and item.platform == "github":
+        if item.evidence_type == "unknown" and item.platform in (
+            "github",
+            "xiaohongshu_campus",
+            "kuaishou_campus",
+            "tencent_campus",
+            "tencent_careers",
+            "meituan_campus",
+        ):
             item.evidence_type = "official"
     else:
         item.review_status = "needs_llm_review"

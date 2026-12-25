@@ -120,7 +120,11 @@ def _extract_event_tokens(item: CollectedItem) -> set[str]:
 
 
 def _should_cluster(a: CollectedItem, b: CollectedItem, anchors: dict[str, set[str]], tokens: dict[str, set[str]]) -> bool:
-    # 严守红线：国内就业线两位不同作者的独立面经/求职样本绝不合并（同链接除外）
+    # 严守红线 1：官方招聘官网的不同职位 JD 绝不误合并（仅同链接合并）
+    if a.discovery_mode == "job_board" or b.discovery_mode == "job_board":
+        return bool(a.canonical_url) and a.canonical_url == b.canonical_url
+
+    # 严守红线 2：国内就业线两位不同作者的独立面经/求职样本绝不合并（同链接除外）
     if a.lane == "career" and b.lane == "career":
         if a.canonical_url and a.canonical_url == b.canonical_url:
             return True
