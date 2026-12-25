@@ -58,12 +58,16 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                 )
             )
 
+    effective_output_root = args.output_root
+    if effective_output_root is None and args.mode == "offline":
+        effective_output_root = settings.get("offline_output_root") or str(Path(settings["runtime_dir"]) / "test_output")
+
     summary = run_collection(
         settings=settings,
         adapters=adapters,
         run_date=args.date,
         profile_file=args.profile_file,
-        output_root=args.output_root,
+        output_root=effective_output_root,
         db_path=args.db_path,
         only_kind=args.only,
     )

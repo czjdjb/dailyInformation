@@ -1,8 +1,8 @@
 {
-  "runtime_dir": "D:/Antigravity/projects/personal-intel/runtime",
-  "db_path": "D:/Antigravity/projects/personal-intel/runtime/data/intel.db",
-  "output_root": "D:/Antigravity/projects/personal-intel/runtime/test_output",
-  "formal_output_root_note": "正式上线阶段再将 output_root 改为 D:/每日报告，阶段 1 默认隔离在 runtime/test_output",
+  "runtime_dir": "D:/dailyInformation/code/runtime",
+  "db_path": "D:/dailyInformation/code/runtime/data/intel.db",
+  "output_root": "D:/dailyInformation/每日报告",
+  "offline_output_root": "D:/dailyInformation/code/runtime/test_output",
   "timezone": "Asia/Shanghai",
   "profile": {
     "script_path": "D:/chatgpt/local-tools/skills/personal-intel/scripts/profile.py",
@@ -11,7 +11,7 @@
   },
   "rss": {
     "enabled": true,
-    "opml_path": "D:/Antigravity/projects/personal-intel/config/feeds.example.opml",
+    "opml_path": "D:/dailyInformation/code/config/feeds.example.opml",
     "timeout_seconds": 15,
     "max_items_per_feed": 30
   },
@@ -22,7 +22,7 @@
     "expected_version": "1.7.1",
     "sites": ["xiaohongshu", "zhihu"],
     "search_limit": 10,
-    "read_top_n": 3,
+    "read_top_n": 2,
     "max_queries_per_site": 2
   },
   "memory_guard": {
