@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "revision": 1,
+  "language": "zh",
+  "timezone": "Asia/Shanghai",
+  "daily_limit": 12,
+  "lookback_hours": 24,
+  "watch_days": 90,
+  "history_days": 180,
+  "history_posts": 50,
+  "lanes": {
+    "career": {
+      "label": "就业与实习",
+      "enabled": true,
+      "mode": "broad",
+      "priority": 5,
+      "terms": ["AI Infra", "CUDA", "Triton", "GPU Kernel", "推理优化", "Agent Infra"],
+      "angles": ["实习 面经", "一面 挂", "投递 零面试", "简历 求评价", "招聘 HC", "Offer 对比"],
+      "regions": ["中国大陆优先", "海外单列"],
+      "sources": ["小红书", "知乎"]
+    },
+    "frontier": {
+      "label": "技术前沿",
+      "enabled": true,
+      "mode": "broad",
+      "priority": 4,
+      "terms": ["GPU Kernel", "CUDA", "Triton", "vLLM", "SGLang", "FlashAttention", "Agent Infra"],
+      "angles": ["性能实测", "论文", "实现细节", "benchmark", "release", "postmortem"],
+      "regions": [],
+      "sources": ["GitHub", "arXiv", "官方工程博客", "GPU MODE"]
+    }
+  },
+  "exclude": [],
+  "pinned_sources": [],
+  "muted_sources": [],
+  "overrides": []
+}

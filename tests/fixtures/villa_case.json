@@ -1,0 +1,27 @@
+{
+  "record_type": "historical_example_only",
+  "platform": "xiaohongshu",
+  "source_key": "xiaohongshu:6a240dfa0000000035029c74",
+  "post_id": "6a240dfa0000000035029c74",
+  "title": "北京人均100也能住上装修豪华的大别墅了🏡",
+  "author": "七号院轰趴馆",
+  "author_id": "6245a0ad0000000021027f26",
+  "author_url": "https://www.xiaohongshu.com/user/profile/6245a0ad0000000021027f26",
+  "canonical_url": "https://www.xiaohongshu.com/explore/6a240dfa0000000035029c74",
+  "direct_status": "user_observed_404",
+  "search_url": "https://www.xiaohongshu.com/search_result?keyword=北京人均100也能住上装修豪华的大别墅了&source=web_explore_feed&type=0",
+  "verified_paths": [],
+  "published_display": "06-06",
+  "captured_at": "2026-12-25T08:00:00+08:00",
+  "summary": "独栋聚会场地宣传，五条咨询均引导私信。未核实人均报价。",
+  "comment_status": {
+    "reported": 77,
+    "loaded": 20,
+    "preview": 10,
+    "includes_replies": true
+  },
+  "ad_signals": ["引导私信"],
+  "review_status": "ad_flagged",
+  "evidence_type": "promo",
+  "notes": "仅用来验证稳定标识与入口降级，不是真实求职日报条目。"
+}

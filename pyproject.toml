@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-intel-collector"
+version = "0.1.0"
+description = "本地个人情报采集、去重、溯源与作者观察期管理核心（阶段 1 最小闭环）"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.0.0"]
+
+[project.scripts]
+personal-intel = "personal_intel.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,143 @@
+{
+  "description": "阶段 1 脱敏离线验收样本：覆盖国内面经（独立样本与推广）、海外面经、科技前沿与单源故障",
+  "sources": [
+    {
+      "source_id": "rss:vLLM Releases",
+      "platform": "github",
+      "source_kind": "public",
+      "status": "ok",
+      "items": [
+        {
+          "source_key": "github:vllm-v0.8.5",
+          "platform": "github",
+          "post_id": "vllm-v0.8.5",
+          "lane": "frontier",
+          "region": "global",
+          "title": "vLLM v0.8.5 Release: FP8 FlashAttention Kernel Improvements",
+          "author": "vllm-project",
+          "author_id": "vllm-project",
+          "author_url": "https://github.com/vllm-project/vllm",
+          "canonical_url": "https://github.com/vllm-project/vllm/releases/tag/v0.8.5",
+          "direct_status": "ok",
+          "published_display": "2026-12-25T06:00:00+08:00",
+          "published_at": "2026-12-25T06:00:00+08:00",
+          "text": "Official release benchmark on H100 FP8 showing decode latency improvements and new Triton kernels.",
+          "summary": "vLLM v0.8.5 发布，包含 H100 FP8 推理优化与 Triton kernel 改动。"
+        }
+      ]
+    },
+    {
+      "source_id": "rss:overseas_discuss",
+      "platform": "reddit",
+      "source_kind": "public",
+      "status": "ok",
+      "items": [
+        {
+          "source_key": "reddit:t3_inf9981",
+          "platform": "reddit",
+          "post_id": "t3_inf9981",
+          "lane": "career",
+          "region": "overseas",
+          "title": "Bay Area Inference Engineer Intern Interview Rejection Notes",
+          "author": "anon_gpu_dev",
+          "author_id": "anon_gpu_dev",
+          "author_url": "https://www.reddit.com/user/anon_gpu_dev",
+          "canonical_url": "https://www.reddit.com/r/LocalLLaMA/comments/inf9981",
+          "direct_status": "ok",
+          "published_display": "2026-12-24",
+          "published_at": "2026-12-24T22:00:00+08:00",
+          "text": "First-hand rejection notes for US Bay Area GPU kernel intern round 2: asked CUDA warp reduction and KV cache layout.",
+          "summary": "北美湾区推理工程师实习二面被拒复盘，考察 CUDA warp reduction 与 KV cache 布局。"
+        }
+      ]
+    },
+    {
+      "source_id": "social:zhihu",
+      "platform": "zhihu",
+      "source_kind": "social",
+      "status": "ok",
+      "items": [
+        {
+          "source_key": "zhihu:9001001",
+          "platform": "zhihu",
+          "post_id": "9001001",
+          "lane": "career",
+          "region": "cn_mainland",
+          "title": "某大厂 AI Infra 暑期实习一面挂复盘（北京）",
+          "author": "求职者甲",
+          "author_id": "zh_user_a",
+          "author_url": "https://www.zhihu.com/people/zh_user_a",
+          "canonical_url": "https://zhuanlan.zhihu.com/p/9001001",
+          "direct_status": "ok",
+          "published_display": "2026-12-24",
+          "published_at": "2026-12-24T20:10:00+08:00",
+          "text": "北京某大厂推理组一面挂：手写 Triton softmax 卡在 mask 边界，追问了 PagedAttention 显存碎片问题。",
+          "summary": "北京 AI Infra 暑期实习一面挂复盘，手写 Triton softmax 与 PagedAttention 追问。"
+        },
+        {
+          "source_key": "zhihu:9001002",
+          "platform": "zhihu",
+          "post_id": "9001002",
+          "lane": "career",
+          "region": "cn_mainland",
+          "title": "同公司 AI Infra 暑期实习二面体验（另一独立候选人）",
+          "author": "求职者乙",
+          "author_id": "zh_user_b",
+          "author_url": "https://www.zhihu.com/people/zh_user_b",
+          "canonical_url": "https://zhuanlan.zhihu.com/p/9001002",
+          "direct_status": "ok",
+          "published_display": "2026-12-24",
+          "published_at": "2026-12-24T21:30:00+08:00",
+          "text": "北京同公司推理组二面：没问手写算子，重点深挖 vLLM 连续批处理调度与 Nsight Systems 瓶颈定位。",
+          "summary": "同公司另一独立候选人二面记录，侧重连续批处理调度与 Nsight 定位。"
+        }
+      ]
+    },
+    {
+      "source_id": "social:xiaohongshu",
+      "platform": "xiaohongshu",
+      "source_kind": "social",
+      "status": "ok",
+      "items": [
+        {
+          "source_key": "xiaohongshu:6a240dfa0000000035029c74",
+          "platform": "xiaohongshu",
+          "post_id": "6a240dfa0000000035029c74",
+          "lane": "career",
+          "region": "cn_mainland",
+          "title": "北京人均100也能住上装修豪华的大别墅了🏡",
+          "author": "七号院轰趴馆",
+          "author_id": "6245a0ad0000000021027f26",
+          "author_url": "https://www.xiaohongshu.com/user/profile/6245a0ad0000000021027f26",
+          "canonical_url": "https://www.xiaohongshu.com/explore/6a240dfa0000000035029c74",
+          "direct_status": "user_observed_404",
+          "published_display": "06-06",
+          "text": "独栋聚会场地宣传，五条咨询均引导私信。未核实人均报价。",
+          "summary": "独栋聚会场地宣传，五条咨询均引导私信。未核实人均报价。",
+          "comment_status": {
+            "reported": 77,
+            "loaded": 20,
+            "preview": 10,
+            "includes_replies": true
+          }
+        },
+        {
+          "source_key": "xiaohongshu:xhs_ad_001",
+          "platform": "xiaohongshu",
+          "post_id": "xhs_ad_001",
+          "lane": "career",
+          "region": "cn_mainland",
+          "title": "CUDA 实习保offer训练营最后3个名额，扫码报名",
+          "author": "某求职训练营",
+          "author_id": "ad_author_01",
+          "author_url": "https://www.xiaohongshu.com/user/profile/ad_author_01",
+          "canonical_url": "https://www.xiaohongshu.com/explore/xhs_ad_001",
+          "direct_status": "unchecked",
+          "published_display": "昨天",
+          "text": "付费内推与保过班训练营，原价9980限时优惠价，私信领课。",
+          "summary": "明显付费训练营与有偿内推广告样本。"
+        }
+      ]
+    }
+  ]
+}

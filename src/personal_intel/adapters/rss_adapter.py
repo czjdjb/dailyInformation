@@ -1,0 +1,276 @@
+"""纯 Python 公开科技源适配器：支持 OPML、RSS 2.0、Atom 1.0、GitHub Releases 与 arXiv。"""
+
+from __future__ import annotations
+
+import datetime as dt
+import email.utils
+import time
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from ..models import CollectedItem, SourceRunResult
+from ..rules import make_source_key, normalize_url
+from .base import RunContext, SourceAdapter
+
+ATOM_NS = "{http://www.w3.org/2005/Atom}"
+DC_NS = "{http://purl.org/dc/elements/1.1/}"
+
+
+@dataclass(frozen=True)
+class FeedSpec:
+    title: str
+    xml_url: str
+    html_url: str = ""
+    category: str = "frontier"
+
+
+def parse_opml(opml_path: str | Path) -> list[FeedSpec]:
+    """解析标准 OPML 文件提取 RSS/Atom 订阅清单。"""
+    text = Path(opml_path).read_text(encoding="utf-8-sig")
+    root = ET.fromstring(text)
+    feeds: list[FeedSpec] = []
+    for outline in root.iter("outline"):
+        xml_url = (outline.attrib.get("xmlUrl") or outline.attrib.get("xmlurl") or "").strip()
+        if not xml_url:
+            continue
+        title = (outline.attrib.get("text") or outline.attrib.get("title") or xml_url).strip()
+        html_url = (outline.attrib.get("htmlUrl") or outline.attrib.get("htmlurl") or "").strip()
+        category = (outline.attrib.get("category") or "frontier").strip()
+        feeds.append(FeedSpec(title=title, xml_url=xml_url, html_url=html_url, category=category))
+    return feeds
+
+
+def _infer_platform(xml_url: str, item_url: str) -> str:
+    combined = f"{xml_url} {item_url}".lower()
+    if "github.com" in combined:
+        return "github"
+    if "arxiv.org" in combined:
+        return "arxiv"
+    if "gpumode" in combined:
+        return "gpumode"
+    return "rss"
+
+
+def _parse_datetime(raw: str | None) -> str | None:
+    if not raw or not raw.strip():
+        return None
+    s = raw.strip()
+    try:
+        iso_candidate = s.replace("Z", "+00:00")
+        parsed = dt.datetime.fromisoformat(iso_candidate)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone(dt.timedelta(hours=8))).isoformat()
+    except ValueError:
+        pass
+    try:
+        parsed_rfc = email.utils.parsedate_to_datetime(s)
+        if parsed_rfc.tzinfo is None:
+            parsed_rfc = parsed_rfc.replace(tzinfo=dt.timezone.utc)
+        return parsed_rfc.astimezone(dt.timezone(dt.timedelta(hours=8))).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _strip_tags(raw: str | None) -> str:
+    if not raw:
+        return ""
+    import re
+
+    clean = re.sub(r"<[^>]+>", " ", raw)
+    return re.sub(r"\s+", " ", clean).strip()
+
+
+def parse_feed_xml(
+    xml_text: str,
+    *,
+    feed: FeedSpec,
+    captured_at: str,
+    max_items: int = 30,
+) -> list[CollectedItem]:
+    """纯标准库解析 RSS 2.0 / Atom 1.0 XML 为标准 CollectedItem 列表。"""
+    root = ET.fromstring(xml_text)
+    items: list[CollectedItem] = []
+
+    # Atom 1.0（GitHub Releases / 博客 Atom）
+    if root.tag == f"{ATOM_NS}feed" or root.tag.endswith("}feed") or root.tag == "feed":
+        ns = ATOM_NS if root.tag.startswith("{") else ""
+        for entry in root.findall(f"{ns}entry")[:max_items]:
+            title = (entry.findtext(f"{ns}title") or "").strip()
+            link = ""
+            for link_el in entry.findall(f"{ns}link"):
+                rel = link_el.attrib.get("rel", "alternate")
+                href = (link_el.attrib.get("href") or "").strip()
+                if href and (rel == "alternate" or not link):
+                    link = href
+            entry_id = (entry.findtext(f"{ns}id") or "").strip()
+            updated_raw = (
+                entry.findtext(f"{ns}published")
+                or entry.findtext(f"{ns}updated")
+                or ""
+            ).strip()
+            author_el = entry.find(f"{ns}author")
+            author = (author_el.findtext(f"{ns}name") if author_el is not None else "") or feed.title
+            summary = _strip_tags(entry.findtext(f"{ns}summary") or entry.findtext(f"{ns}content"))
+            platform = _infer_platform(feed.xml_url, link)
+            clean_url = normalize_url(link or feed.html_url or feed.xml_url)
+            source_key, post_id = make_source_key(platform, entry_id or None, clean_url)
+            items.append(
+                CollectedItem(
+                    source_key=source_key,
+                    platform=platform,
+                    post_id=post_id,
+                    lane=feed.category or "frontier",
+                    region="global",
+                    title=title or "(无标题)",
+                    author=author.strip(),
+                    author_id=feed.title.lower().replace(" ", "_"),
+                    author_url=feed.html_url,
+                    canonical_url=clean_url,
+                    direct_status="ok" if clean_url else "unchecked",
+                    published_display=updated_raw or None,
+                    published_at=_parse_datetime(updated_raw),
+                    captured_at=captured_at,
+                    text=summary[:4000],
+                    summary=summary[:300],
+                    source_id=f"rss:{feed.title}",
+                )
+            )
+        return items
+
+    # RSS 2.0（arXiv / 工程博客 RSS）
+    channel = root.find("channel")
+    entries = channel.findall("item") if channel is not None else root.findall(".//item")
+    for el in entries[:max_items]:
+        title = (el.findtext("title") or "").strip()
+        link = (el.findtext("link") or "").strip()
+        guid = (el.findtext("guid") or "").strip()
+        pub_raw = (el.findtext("pubDate") or el.findtext(f"{DC_NS}date") or "").strip()
+        author = (el.findtext(f"{DC_NS}creator") or el.findtext("author") or feed.title).strip()
+        desc = _strip_tags(el.findtext("description"))
+        platform = _infer_platform(feed.xml_url, link)
+        clean_url = normalize_url(link or feed.html_url or feed.xml_url)
+        source_key, post_id = make_source_key(platform, guid or None, clean_url)
+        items.append(
+            CollectedItem(
+                source_key=source_key,
+                platform=platform,
+                post_id=post_id,
+                lane=feed.category or "frontier",
+                region="global",
+                title=title or "(无标题)",
+                author=author,
+                author_id=feed.title.lower().replace(" ", "_"),
+                author_url=feed.html_url,
+                canonical_url=clean_url,
+                direct_status="ok" if clean_url else "unchecked",
+                published_display=pub_raw or None,
+                published_at=_parse_datetime(pub_raw),
+                captured_at=captured_at,
+                text=desc[:4000],
+                summary=desc[:300],
+                source_id=f"rss:{feed.title}",
+            )
+        )
+    return items
+
+
+class RssOpmlAdapter(SourceAdapter):
+    """公开 RSS/OPML 适配器，默认纯标准库实现、0 API Key、单源故障隔离。"""
+
+    source_kind = "public"
+
+    def __init__(
+        self,
+        *,
+        feeds: list[FeedSpec] | None = None,
+        opml_path: str | Path | None = None,
+        fetcher: Callable[[str, int], str] | None = None,
+        timeout_seconds: int = 15,
+        max_items_per_feed: int = 30,
+    ) -> None:
+        self._feeds = feeds
+        self._opml_path = Path(opml_path) if opml_path else None
+        self._fetcher = fetcher or self._default_http_fetch
+        self._timeout = timeout_seconds
+        self._max_items = max_items_per_feed
+
+    @staticmethod
+    def _default_http_fetch(url: str, timeout: int) -> str:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "personal-intel-collector/0.1 (readonly-rss)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+        return raw.decode("utf-8", errors="replace")
+
+    def _resolve_feeds(self) -> list[FeedSpec]:
+        if self._feeds is not None:
+            return self._feeds
+        if self._opml_path and self._opml_path.exists():
+            return parse_opml(self._opml_path)
+        return []
+
+    def fetch(self, ctx: RunContext) -> list[SourceRunResult]:
+        results: list[SourceRunResult] = []
+        feeds = self._resolve_feeds()
+        if not feeds:
+            return [
+                SourceRunResult(
+                    source_id="rss:opml",
+                    platform="rss",
+                    status="empty",
+                    error_detail="未配置任何公开 RSS 订阅源",
+                )
+            ]
+
+        win_start = dt.datetime.fromisoformat(ctx.window_start)
+        for feed in feeds:
+            t0 = time.perf_counter()
+            source_id = f"rss:{feed.title}"
+            platform = _infer_platform(feed.xml_url, feed.html_url)
+            try:
+                xml_text = self._fetcher(feed.xml_url, self._timeout)
+                parsed = parse_feed_xml(
+                    xml_text,
+                    feed=feed,
+                    captured_at=ctx.captured_at,
+                    max_items=self._max_items,
+                )
+                # 若条目有明确发布时间，过滤早于时间窗的历史条目；缺失发布时间的保留并交由下游核查
+                in_window: list[CollectedItem] = []
+                for item in parsed:
+                    if item.published_at:
+                        pub_dt = dt.datetime.fromisoformat(item.published_at)
+                        if pub_dt < win_start:
+                            continue
+                    in_window.append(item)
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                results.append(
+                    SourceRunResult(
+                        source_id=source_id,
+                        platform=platform,
+                        status="ok" if in_window else "empty",
+                        items=in_window,
+                        fetched_count=len(in_window),
+                        duration_ms=elapsed_ms,
+                    )
+                )
+            except (urllib.error.URLError, TimeoutError, ET.ParseError, OSError, ValueError) as exc:
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                results.append(
+                    SourceRunResult(
+                        source_id=source_id,
+                        platform=platform,
+                        status="error",
+                        error_code=type(exc).__name__,
+                        error_detail=str(exc),
+                        duration_ms=elapsed_ms,
+                    )
+                )
+        return results

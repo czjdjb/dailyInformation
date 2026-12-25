@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>个人情报系统示例公开科技源（脱敏模板）</title>
+  </head>
+  <body>
+    <outline text="技术前沿 · 推理与内核" title="frontier">
+      <outline type="rss" text="vLLM Releases" title="vLLM Releases" xmlUrl="https://github.com/vllm-project/vllm/releases.atom" htmlUrl="https://github.com/vllm-project/vllm/releases" category="frontier" />
+      <outline type="rss" text="SGLang Releases" title="SGLang Releases" xmlUrl="https://github.com/sgl-project/sglang/releases.atom" htmlUrl="https://github.com/sgl-project/sglang/releases" category="frontier" />
+      <outline type="rss" text="FlashAttention Releases" title="FlashAttention Releases" xmlUrl="https://github.com/Dao-AILab/flash-attention/releases.atom" htmlUrl="https://github.com/Dao-AILab/flash-attention/releases" category="frontier" />
+      <outline type="rss" text="Triton Releases" title="Triton Releases" xmlUrl="https://github.com/triton-lang/triton/releases.atom" htmlUrl="https://github.com/triton-lang/triton/releases" category="frontier" />
+      <outline type="rss" text="arXiv cs.DC" title="arXiv cs.DC" xmlUrl="https://rss.arxiv.org/rss/cs.DC" htmlUrl="https://arxiv.org/list/cs.DC/recent" category="frontier" />
+    </outline>
+  </body>
+</opml>

@@ -1,0 +1,37 @@
+{
+  "runtime_dir": "D:/Antigravity/projects/personal-intel/runtime",
+  "db_path": "D:/Antigravity/projects/personal-intel/runtime/data/intel.db",
+  "output_root": "D:/Antigravity/projects/personal-intel/runtime/test_output",
+  "formal_output_root_note": "正式上线阶段再将 output_root 改为 D:/每日报告，阶段 1 默认隔离在 runtime/test_output",
+  "timezone": "Asia/Shanghai",
+  "profile": {
+    "script_path": "D:/chatgpt/local-tools/skills/personal-intel/scripts/profile.py",
+    "file_path": "D:/chatgpt/local-tools/personal-intel/profile.json",
+    "python_exe": "D:/chatgpt/local-tools/runtime/python-env/Scripts/python.exe"
+  },
+  "rss": {
+    "enabled": true,
+    "opml_path": "D:/Antigravity/projects/personal-intel/config/feeds.example.opml",
+    "timeout_seconds": 15,
+    "max_items_per_feed": 30
+  },
+  "social_mcp": {
+    "enabled": false,
+    "python_exe": "D:/chatgpt/local-tools/runtime/python-env/Scripts/python.exe",
+    "server_script": "D:/chatgpt/local-tools/social-reader/server.py",
+    "expected_version": "1.7.1",
+    "sites": ["xiaohongshu", "zhihu"],
+    "search_limit": 10,
+    "read_top_n": 3,
+    "max_queries_per_site": 2
+  },
+  "memory_guard": {
+    "high_pressure_pct": 90,
+    "high_pressure_min_avail_mb": 1200,
+    "critical_pct": 96,
+    "critical_min_avail_mb": 500
+  },
+  "watch": {
+    "default_watch_days": 90
+  }
+}

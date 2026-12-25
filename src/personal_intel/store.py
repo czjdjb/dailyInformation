@@ -1,0 +1,622 @@
+"""单文件 SQLite 状态库：批次、来源健康、幂等帖子证据、作者档案、90 天池与报告映射。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .models import CollectedItem, SourceRunResult, WatchRecord
+from .safety import assert_safe_write_path
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS batches (
+    run_id TEXT PRIMARY KEY,
+    run_date TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    window_start TEXT NOT NULL,
+    window_end TEXT NOT NULL,
+    profile_revision INTEGER NOT NULL,
+    overall_status TEXT NOT NULL,
+    memory_level TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS source_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fetched_count INTEGER NOT NULL DEFAULT 0,
+    new_count INTEGER NOT NULL DEFAULT 0,
+    deduped_count INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT,
+    error_detail TEXT,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(run_id) REFERENCES batches(run_id)
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+    source_key TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    lane TEXT NOT NULL,
+    region TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    author_url TEXT NOT NULL,
+    canonical_url TEXT NOT NULL,
+    direct_status TEXT NOT NULL,
+    search_url TEXT NOT NULL,
+    verified_paths_json TEXT NOT NULL,
+    published_display TEXT,
+    published_at TEXT,
+    captured_at TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    text TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0,
+    comment_status_json TEXT NOT NULL,
+    ad_signals_json TEXT NOT NULL,
+    review_status TEXT NOT NULL,
+    evidence_type TEXT NOT NULL,
+    is_original INTEGER NOT NULL DEFAULT 1,
+    is_relevant INTEGER NOT NULL DEFAULT 1,
+    is_repost INTEGER NOT NULL DEFAULT 0,
+    is_lifestyle INTEGER NOT NULL DEFAULT 0,
+    source_id TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS batch_items (
+    run_id TEXT NOT NULL,
+    run_date TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    is_new INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(run_id, source_key),
+    FOREIGN KEY(run_id) REFERENCES batches(run_id),
+    FOREIGN KEY(source_key) REFERENCES posts(source_key)
+);
+
+CREATE TABLE IF NOT EXISTS authors (
+    author_key TEXT PRIMARY KEY,
+    platform TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    latest_name TEXT NOT NULL,
+    author_url TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS author_topic_watch (
+    author_key TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_url TEXT NOT NULL,
+    topic_id TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    status TEXT NOT NULL,
+    enrolled_date TEXT NOT NULL,
+    last_valid_original_date TEXT,
+    last_checked_date TEXT,
+    expired_at TEXT,
+    coverage_gap_reason TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(author_key, topic_id)
+);
+
+CREATE TABLE IF NOT EXISTS report_index (
+    report_id TEXT NOT NULL,
+    report_date TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    run_id TEXT,
+    source_keys_json TEXT NOT NULL,
+    synced_at TEXT NOT NULL,
+    PRIMARY KEY(report_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_batch_items_date ON batch_items(run_date);
+CREATE INDEX IF NOT EXISTS idx_source_runs_source ON source_runs(source_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_report_index_date ON report_index(report_date, item_id);
+"""
+
+
+class IntelStore:
+    """封装本地 SQLite 读写，强制非 C 盘路径、WAL 模式与幂等入库。"""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = assert_safe_write_path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA foreign_keys=ON;")
+        self._conn.execute("PRAGMA temp_store=MEMORY;")
+        self._conn.executescript(SCHEMA_SQL)
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "IntelStore":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def record_batch(
+        self,
+        *,
+        run_id: str,
+        run_date: str,
+        timezone: str,
+        window_start: str,
+        window_end: str,
+        profile_revision: int,
+        overall_status: str,
+        memory_level: str,
+        created_at: str,
+        notes: str = "",
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO batches (
+                run_id, run_date, timezone, window_start, window_end,
+                profile_revision, overall_status, memory_level, created_at, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                run_date,
+                timezone,
+                window_start,
+                window_end,
+                profile_revision,
+                overall_status,
+                memory_level,
+                created_at,
+                notes,
+            ),
+        )
+        self._conn.commit()
+
+    def record_source_run(self, run_id: str, result: SourceRunResult, created_at: str) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO source_runs (
+                run_id, source_id, platform, status, fetched_count, new_count,
+                deduped_count, error_code, error_detail, duration_ms, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                result.source_id,
+                result.platform,
+                result.status,
+                result.fetched_count,
+                result.new_count,
+                result.deduped_count,
+                result.error_code,
+                result.error_detail,
+                result.duration_ms,
+                created_at,
+            ),
+        )
+        self._conn.commit()
+
+    def upsert_post(self, item: CollectedItem, *, run_id: str, run_date: str) -> tuple[bool, CollectedItem]:
+        """幂等入库：重复运行绝不新增重复行，且不覆盖已有首次时间和完整证据。"""
+        row = self._conn.execute(
+            "SELECT * FROM posts WHERE source_key = ?",
+            (item.source_key,),
+        ).fetchone()
+
+        if row is None:
+            first_seen = item.first_seen_at or item.captured_at
+            last_seen = item.captured_at
+            item.first_seen_at = first_seen
+            item.last_seen_at = last_seen
+            self._conn.execute(
+                """
+                INSERT INTO posts (
+                    source_key, platform, post_id, lane, region, title,
+                    author, author_id, author_url, canonical_url, direct_status,
+                    search_url, verified_paths_json, published_display, published_at,
+                    captured_at, first_seen_at, last_seen_at, text, summary, truncated,
+                    comment_status_json, ad_signals_json, review_status, evidence_type,
+                    is_original, is_relevant, is_repost, is_lifestyle, source_id, notes
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?
+                )
+                """,
+                (
+                    item.source_key,
+                    item.platform,
+                    item.post_id,
+                    item.lane,
+                    item.region,
+                    item.title,
+                    item.author,
+                    item.author_id,
+                    item.author_url,
+                    item.canonical_url,
+                    item.direct_status,
+                    item.search_url,
+                    json.dumps(item.verified_paths, ensure_ascii=False),
+                    item.published_display,
+                    item.published_at,
+                    item.captured_at,
+                    first_seen,
+                    last_seen,
+                    item.text,
+                    item.summary,
+                    int(item.truncated),
+                    json.dumps(item.comment_status, ensure_ascii=False),
+                    json.dumps(item.ad_signals, ensure_ascii=False),
+                    item.review_status,
+                    item.evidence_type,
+                    int(item.is_original),
+                    int(item.is_relevant),
+                    int(item.is_repost),
+                    int(item.is_lifestyle),
+                    item.source_id,
+                    item.notes,
+                ),
+            )
+            is_new = True
+        else:
+            existing = self._row_to_item(row)
+            # 保守合并：保留首次发现时间与更完整的历史证据，仅补足缺失信息
+            merged_verified = list(dict.fromkeys(existing.verified_paths + item.verified_paths))
+            merged_ads = list(dict.fromkeys(existing.ad_signals + item.ad_signals))
+            merged_text = existing.text if len(existing.text) >= len(item.text) else item.text
+            merged_summary = existing.summary if len(existing.summary) >= len(item.summary) else item.summary
+            merged_direct = existing.direct_status if existing.direct_status != "unchecked" else item.direct_status
+            merged_comment = existing.comment_status or item.comment_status
+            merged_review = (
+                "ad_flagged"
+                if "ad_flagged" in (existing.review_status, item.review_status)
+                else existing.review_status
+            )
+
+            self._conn.execute(
+                """
+                UPDATE posts SET
+                    author = COALESCE(NULLIF(author, ''), ?),
+                    author_id = COALESCE(NULLIF(author_id, ''), ?),
+                    author_url = COALESCE(NULLIF(author_url, ''), ?),
+                    search_url = COALESCE(NULLIF(search_url, ''), ?),
+                    direct_status = ?,
+                    verified_paths_json = ?,
+                    published_display = COALESCE(published_display, ?),
+                    published_at = COALESCE(published_at, ?),
+                    last_seen_at = ?,
+                    text = ?,
+                    summary = ?,
+                    comment_status_json = ?,
+                    ad_signals_json = ?,
+                    review_status = ?
+                WHERE source_key = ?
+                """,
+                (
+                    item.author,
+                    item.author_id,
+                    item.author_url,
+                    item.search_url,
+                    merged_direct,
+                    json.dumps(merged_verified, ensure_ascii=False),
+                    item.published_display,
+                    item.published_at,
+                    item.captured_at,
+                    merged_text,
+                    merged_summary,
+                    json.dumps(merged_comment, ensure_ascii=False),
+                    json.dumps(merged_ads, ensure_ascii=False),
+                    merged_review,
+                    item.source_key,
+                ),
+            )
+            is_new = False
+
+        if item.author_key:
+            self._conn.execute(
+                """
+                INSERT INTO authors (author_key, platform, author_id, latest_name, author_url, first_seen_at, last_seen_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(author_key) DO UPDATE SET
+                    latest_name = CASE WHEN excluded.latest_name != '' THEN excluded.latest_name ELSE authors.latest_name END,
+                    author_url = CASE WHEN excluded.author_url != '' THEN excluded.author_url ELSE authors.author_url END,
+                    last_seen_at = excluded.last_seen_at
+                """,
+                (
+                    item.author_key,
+                    item.platform,
+                    item.author_id,
+                    item.author,
+                    item.author_url,
+                    item.captured_at,
+                    item.captured_at,
+                ),
+            )
+
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO batch_items (run_id, run_date, source_key, is_new)
+            VALUES (?, ?, ?, ?)
+            """,
+            (run_id, run_date, item.source_key, int(is_new)),
+        )
+        self._conn.commit()
+        stored = self.get_post(item.source_key)
+        assert stored is not None
+        return is_new, stored
+
+    def get_post(self, source_key: str) -> CollectedItem | None:
+        row = self._conn.execute(
+            "SELECT * FROM posts WHERE source_key = ?",
+            (source_key,),
+        ).fetchone()
+        return self._row_to_item(row) if row else None
+
+    def update_post_verification(
+        self,
+        source_key: str,
+        *,
+        direct_status: str,
+        verified_paths: list[str],
+    ) -> None:
+        row = self._conn.execute(
+            "SELECT verified_paths_json FROM posts WHERE source_key = ?",
+            (source_key,),
+        ).fetchone()
+        if row is None:
+            return
+        old_paths = json.loads(row["verified_paths_json"])
+        merged = list(dict.fromkeys(old_paths + verified_paths))
+        self._conn.execute(
+            """
+            UPDATE posts SET direct_status = ?, verified_paths_json = ?
+            WHERE source_key = ?
+            """,
+            (direct_status, json.dumps(merged, ensure_ascii=False), source_key),
+        )
+        self._conn.commit()
+
+    def list_posts_for_date(self, run_date: str) -> list[CollectedItem]:
+        rows = self._conn.execute(
+            """
+            SELECT DISTINCT p.*
+            FROM posts p
+            INNER JOIN batch_items bi ON bi.source_key = p.source_key
+            WHERE bi.run_date = ?
+            ORDER BY p.lane ASC, p.first_seen_at ASC, p.source_key ASC
+            """,
+            (run_date,),
+        ).fetchall()
+        return [self._row_to_item(r) for r in rows]
+
+    def count_posts(self) -> int:
+        row = self._conn.execute("SELECT COUNT(*) AS cnt FROM posts").fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def save_report_index(
+        self,
+        *,
+        report_id: str,
+        report_date: str,
+        run_id: str | None,
+        items: list[dict[str, Any]],
+        synced_at: str,
+    ) -> int:
+        count = 0
+        for entry in items:
+            item_id = str(entry["item_id"]).strip()
+            source_keys = [str(sk).strip() for sk in entry.get("source_keys", []) if str(sk).strip()]
+            if not item_id or not source_keys:
+                continue
+            title = str(entry.get("title", "")).strip()
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO report_index (
+                    report_id, report_date, item_id, title, run_id, source_keys_json, synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report_id,
+                    report_date,
+                    item_id,
+                    title,
+                    run_id,
+                    json.dumps(source_keys, ensure_ascii=False),
+                    synced_at,
+                ),
+            )
+            count += 1
+        self._conn.commit()
+        return count
+
+    def lookup_report_item(
+        self,
+        *,
+        item_id: str,
+        report_id: str | None = None,
+        report_date: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if report_id:
+            rows = self._conn.execute(
+                "SELECT * FROM report_index WHERE report_id = ? AND item_id = ?",
+                (report_id, str(item_id)),
+            ).fetchall()
+        elif report_date:
+            rows = self._conn.execute(
+                "SELECT * FROM report_index WHERE report_date = ? AND item_id = ? ORDER BY report_id ASC",
+                (report_date, str(item_id)),
+            ).fetchall()
+        else:
+            return []
+        return [
+            {
+                "report_id": r["report_id"],
+                "report_date": r["report_date"],
+                "item_id": r["item_id"],
+                "title": r["title"],
+                "run_id": r["run_id"],
+                "source_keys": json.loads(r["source_keys_json"]),
+                "synced_at": r["synced_at"],
+            }
+            for r in rows
+        ]
+
+    def upsert_watch(self, record: WatchRecord) -> None:
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO author_topic_watch (
+                author_key, platform, author_id, author_name, author_url,
+                topic_id, tier, status, enrolled_date, last_valid_original_date,
+                last_checked_date, expired_at, coverage_gap_reason, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record.author_key,
+                record.platform,
+                record.author_id,
+                record.author_name,
+                record.author_url,
+                record.topic_id,
+                record.tier,
+                record.status,
+                record.enrolled_date,
+                record.last_valid_original_date,
+                record.last_checked_date,
+                record.expired_at,
+                record.coverage_gap_reason,
+                record.notes,
+            ),
+        )
+        self._conn.commit()
+
+    def get_watch(self, author_key: str, topic_id: str) -> WatchRecord | None:
+        row = self._conn.execute(
+            "SELECT * FROM author_topic_watch WHERE author_key = ? AND topic_id = ?",
+            (author_key, topic_id),
+        ).fetchone()
+        return self._row_to_watch(row) if row else None
+
+    def list_watches(self, *, status: str | None = None, topic_id: str | None = None) -> list[WatchRecord]:
+        sql = "SELECT * FROM author_topic_watch WHERE 1=1"
+        params: list[Any] = []
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        if topic_id:
+            sql += " AND topic_id = ?"
+            params.append(topic_id)
+        sql += " ORDER BY topic_id ASC, author_key ASC"
+        rows = self._conn.execute(sql, params).fetchall()
+        return [self._row_to_watch(r) for r in rows]
+
+    def get_source_health_stats(self) -> list[dict[str, Any]]:
+        """借鉴伯乐 Skill 的信源健康统计：成功率、有效新增率与重复率。"""
+        rows = self._conn.execute(
+            """
+            SELECT
+                source_id,
+                platform,
+                COUNT(*) AS total_runs,
+                SUM(CASE WHEN status IN ('ok', 'empty') THEN 1 ELSE 0 END) AS success_runs,
+                SUM(CASE WHEN status IN ('blocked', 'error', 'deferred_high_memory') THEN 1 ELSE 0 END) AS failed_runs,
+                SUM(fetched_count) AS total_fetched,
+                SUM(new_count) AS total_new,
+                SUM(deduped_count) AS total_deduped,
+                MAX(created_at) AS last_run_at
+            FROM source_runs
+            GROUP BY source_id, platform
+            ORDER BY source_id ASC
+            """
+        ).fetchall()
+        stats = []
+        for r in rows:
+            fetched = int(r["total_fetched"] or 0)
+            total_runs = int(r["total_runs"] or 0)
+            stats.append(
+                {
+                    "source_id": r["source_id"],
+                    "platform": r["platform"],
+                    "total_runs": total_runs,
+                    "success_rate": round((r["success_runs"] or 0) / total_runs, 3) if total_runs else 0.0,
+                    "failed_runs": int(r["failed_runs"] or 0),
+                    "total_fetched": fetched,
+                    "total_new": int(r["total_new"] or 0),
+                    "dedup_rate": round((r["total_deduped"] or 0) / fetched, 3) if fetched else 0.0,
+                    "last_run_at": r["last_run_at"],
+                }
+            )
+        return stats
+
+    @staticmethod
+    def _row_to_item(row: sqlite3.Row) -> CollectedItem:
+        return CollectedItem(
+            source_key=row["source_key"],
+            platform=row["platform"],
+            post_id=row["post_id"],
+            lane=row["lane"],
+            region=row["region"],
+            title=row["title"],
+            author=row["author"],
+            author_id=row["author_id"],
+            author_url=row["author_url"],
+            canonical_url=row["canonical_url"],
+            direct_status=row["direct_status"],
+            search_url=row["search_url"],
+            verified_paths=json.loads(row["verified_paths_json"]),
+            published_display=row["published_display"],
+            published_at=row["published_at"],
+            captured_at=row["captured_at"],
+            first_seen_at=row["first_seen_at"],
+            last_seen_at=row["last_seen_at"],
+            text=row["text"],
+            summary=row["summary"],
+            truncated=bool(row["truncated"]),
+            comment_status=json.loads(row["comment_status_json"]),
+            ad_signals=json.loads(row["ad_signals_json"]),
+            review_status=row["review_status"],
+            evidence_type=row["evidence_type"],
+            is_original=bool(row["is_original"]),
+            is_relevant=bool(row["is_relevant"]),
+            is_repost=bool(row["is_repost"]),
+            is_lifestyle=bool(row["is_lifestyle"]),
+            source_id=row["source_id"],
+            notes=row["notes"],
+        )
+
+    @staticmethod
+    def _row_to_watch(row: sqlite3.Row) -> WatchRecord:
+        return WatchRecord(
+            author_key=row["author_key"],
+            platform=row["platform"],
+            author_id=row["author_id"],
+            author_name=row["author_name"],
+            author_url=row["author_url"],
+            topic_id=row["topic_id"],
+            tier=row["tier"],
+            status=row["status"],
+            enrolled_date=row["enrolled_date"],
+            last_valid_original_date=row["last_valid_original_date"],
+            last_checked_date=row["last_checked_date"],
+            expired_at=row["expired_at"],
+            coverage_gap_reason=row["coverage_gap_reason"],
+            notes=row["notes"],
+        )

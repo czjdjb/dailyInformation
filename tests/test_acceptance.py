@@ -1,0 +1,655 @@
+"""阶段 1 离线全量验收测试套件（无外网、无浏览器、严格隔离在 D 盘临时目录）。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = PROJECT_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from personal_intel.adapters.fixture_adapter import FixtureAdapter
+from personal_intel.adapters.rss_adapter import FeedSpec, RssOpmlAdapter, parse_feed_xml, parse_opml
+from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter
+from personal_intel.config_loader import load_effective_profile, load_settings
+from personal_intel.exporter import sync_report_directory
+from personal_intel.lifecycle import (
+    apply_watch_evaluation,
+    enroll_watch,
+    reactivate_watch,
+    record_post_for_watch,
+)
+from personal_intel.models import CollectedItem, SourceRunResult
+from personal_intel.pipeline import run_collection
+from personal_intel.safety import (
+    MemoryStatus,
+    UnsafeWritePathError,
+    assert_safe_write_path,
+    atomic_write_text,
+    configure_d_drive_runtime,
+    evaluate_memory_guard,
+    silent_subprocess_kwargs,
+)
+from personal_intel.store import IntelStore
+from personal_intel.tracer import trace_report_item, trace_source_key
+
+FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures"
+EXAMPLE_PROFILE = PROJECT_ROOT / "config" / "profile.example.json"
+EXAMPLE_OPML = PROJECT_ROOT / "config" / "feeds.example.opml"
+
+
+class _FakeVerifier:
+    def __init__(
+        self,
+        *,
+        direct_ok: bool = False,
+        direct_label: str = "user_observed_404",
+        title_candidates: list[dict[str, Any]] | None = None,
+        profile_candidates: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.direct_ok = direct_ok
+        self.direct_label = direct_label
+        self.title_candidates = title_candidates or []
+        self.profile_candidates = profile_candidates or []
+
+    def check_direct_url(self, platform: str, canonical_url: str, expected_post_id: str) -> tuple[bool, str]:
+        return self.direct_ok, self.direct_label
+
+    def search_by_title(self, platform: str, title: str) -> list[dict[str, Any]]:
+        return list(self.title_candidates)
+
+    def list_author_posts(self, platform: str, author_url: str, author_id: str) -> list[dict[str, Any]]:
+        return list(self.profile_candidates)
+
+
+class _MockSocialClient:
+    def __init__(
+        self,
+        *,
+        status_payload: dict[str, Any],
+        search_by_site: dict[str, dict[str, Any]] | None = None,
+        read_by_url: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self.status_payload = status_payload
+        self.search_by_site = search_by_site or {}
+        self.read_by_url = read_by_url or {}
+        self.search_calls: list[tuple[str, str]] = []
+
+    def social_status(self) -> dict[str, Any]:
+        return dict(self.status_payload)
+
+    def social_search(self, *, site: str, keyword: str, limit: int = 10, scrolls: int = 0) -> dict[str, Any]:
+        self.search_calls.append((site, keyword))
+        return dict(self.search_by_site.get(site, {"items": []}))
+
+    def social_read(self, *, url: str) -> dict[str, Any]:
+        return dict(self.read_by_url.get(url, {"text": ""}))
+
+
+class Stage1AcceptanceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sandbox_root = PROJECT_ROOT / "runtime" / "test_sandbox" / self._testMethodName
+        if self.sandbox_root.exists():
+            shutil.rmtree(self.sandbox_root)
+        self.sandbox_root.mkdir(parents=True, exist_ok=True)
+        self.runtime_dir = self.sandbox_root / "runtime"
+        self.output_root = self.sandbox_root / "output"
+        self.db_path = self.runtime_dir / "data" / "intel.db"
+        self.settings = load_settings()
+        self.settings["runtime_dir"] = str(self.runtime_dir)
+        self.settings["output_root"] = str(self.output_root)
+        self.settings["db_path"] = str(self.db_path)
+
+    def tearDown(self) -> None:
+        if self.sandbox_root.exists():
+            shutil.rmtree(self.sandbox_root, ignore_errors=True)
+
+    # 验收 1：重复运行幂等（不重复入库、不覆盖首次时间与完整历史证据）
+    def test_01_idempotent_rerun_preserves_history(self) -> None:
+        pub = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="public")
+        soc = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="social")
+        normal_mem = MemoryStatus(memory_load_pct=70.0, total_phys_mb=16384.0, avail_phys_mb=4800.0)
+
+        res1 = run_collection(
+            settings=self.settings,
+            adapters=[pub, soc],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            run_id="run-20261225-080000",
+            captured_at="2026-12-25T08:00:00+08:00",
+        )
+        self.assertEqual(res1["overall_status"], "ok")
+        self.assertEqual(res1["total_items_in_day"], 6)
+
+        with IntelStore(self.db_path) as store:
+            first_count = store.count_posts()
+            p1 = store.get_post("zhihu:9001001")
+            ad_post = store.get_post("xiaohongshu:xhs_ad_001")
+            self.assertIsNotNone(p1)
+            self.assertIsNotNone(ad_post)
+            assert p1 is not None and ad_post is not None
+            self.assertEqual(p1.first_seen_at, "2026-12-25T08:00:00+08:00")
+            self.assertEqual(ad_post.review_status, "ad_flagged")
+            self.assertTrue(len(ad_post.ad_signals) >= 1)
+
+        # 同一天二次重跑：帖子总数不增加、first_seen_at 不被改写、items.jsonl 无重复行
+        res2 = run_collection(
+            settings=self.settings,
+            adapters=[pub, soc],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            run_id="run-20261225-120000",
+            captured_at="2026-12-25T12:00:00+08:00",
+        )
+        self.assertEqual(res2["total_items_in_day"], first_count)
+        self.assertEqual(sum(s["new_count"] for s in res2["sources"]), 0)
+        self.assertEqual(sum(s["deduped_count"] for s in res2["sources"]), 6)
+
+        with IntelStore(self.db_path) as store:
+            self.assertEqual(store.count_posts(), first_count)
+            p1_after = store.get_post("zhihu:9001001")
+            assert p1_after is not None
+            self.assertEqual(p1_after.first_seen_at, "2026-12-25T08:00:00+08:00")
+            self.assertEqual(p1_after.last_seen_at, "2026-12-25T12:00:00+08:00")
+
+        # 校验只写 汇总信息，未触碰 生成报告
+        self.assertTrue((self.output_root / "汇总信息" / "2026-12-25" / "batch.json").exists())
+        self.assertTrue((self.output_root / "汇总信息" / "2026-12-25" / "items.jsonl").exists())
+        self.assertTrue((self.output_root / "汇总信息" / "2026-12-25" / "汇总.md").exists())
+        self.assertFalse((self.output_root / "生成报告").exists())
+
+        jsonl_lines = [
+            line
+            for line in (self.output_root / "汇总信息" / "2026-12-25" / "items.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(len(jsonl_lines), first_count)
+
+    # 验收 2：报告重排、多来源合并为一条以及 JSON / Markdown 锚点双解析回查
+    def test_02_report_reorder_merge_and_dual_sync(self) -> None:
+        pub = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="public")
+        soc = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="social")
+        normal_mem = MemoryStatus(memory_load_pct=60.0, total_phys_mb=16384.0, avail_phys_mb=6000.0)
+        run_collection(
+            settings=self.settings,
+            adapters=[pub, soc],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            run_id="run-20261225-080000",
+            captured_at="2026-12-25T08:00:00+08:00",
+        )
+
+        # 2A：报告端生成 report-index.json，重排顺序，并把同公司两位独立样本分开、合并两条技术源到第 7 条
+        report_dir = self.output_root / "生成报告" / "2026-12-25"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        index_payload = {
+            "report_id": "PI-20261225-01",
+            "date": "2026-12-25",
+            "run_id": "run-20261225-080000",
+            "items": [
+                {"item_id": "3", "title": "候选人甲一面挂", "source_keys": ["zhihu:9001001"]},
+                {"item_id": "4", "title": "同公司候选人乙二面", "source_keys": ["zhihu:9001002"]},
+                {
+                    "item_id": "7",
+                    "title": "合并条目：vLLM 更新与北美推理面经对照",
+                    "source_keys": ["github:vllm-v0.8.5", "reddit:t3_inf9981"],
+                },
+            ],
+        }
+        (report_dir / "report-index.json").write_text(
+            json.dumps(index_payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        with IntelStore(self.db_path) as store:
+            sync_res = sync_report_directory(report_dir, store)
+            self.assertEqual(sync_res["mode"], "report_index_json")
+            self.assertEqual(sync_res["synced_items"], 3)
+
+            tr7 = trace_report_item(store, report_id="PI-20261225-01", item_id="7")
+            self.assertEqual(tr7["status"], "ok")
+            self.assertEqual(
+                [r["source_key"] for r in tr7["results"]],
+                ["github:vllm-v0.8.5", "reddit:t3_inf9981"],
+            )
+
+            # 同公司两位独立候选人保持独立条目
+            tr3 = trace_report_item(store, report_id="PI-20261225-01", item_id="3")
+            tr4 = trace_report_item(store, report_id="PI-20261225-01", item_id="4")
+            self.assertEqual(tr3["results"][0]["source_key"], "zhihu:9001001")
+            self.assertEqual(tr4["results"][0]["source_key"], "zhihu:9001002")
+
+            # 无存档条目明确返回 not_found，绝不猜测
+            missing = trace_report_item(store, report_id="PI-20261225-01", item_id="99")
+            self.assertEqual(missing["status"], "not_found")
+
+        # 2B：兜底通路——只有日报 Markdown 锚点（无 report-index.json）也能准确同步并检测同日多报告歧义
+        md_only_dir = self.output_root / "生成报告" / "2026-12-26"
+        md_only_dir.mkdir(parents=True, exist_ok=True)
+        (md_only_dir / "日报.md").write_text(
+            "# 每日情报 PI-20261226-01\n\n"
+            "### 7. 别墅 404 溯源复盘与知乎对照 [src:xiaohongshu:6a240dfa0000000035029c74]\n"
+            "- 关联对照：[src:zhihu:9001001]\n",
+            encoding="utf-8",
+        )
+        with IntelStore(self.db_path) as store:
+            sync_md = sync_report_directory(md_only_dir, store)
+            self.assertEqual(sync_md["mode"], "markdown_anchors_fallback")
+            tr_md = trace_report_item(store, report_date="2026-12-26", item_id="7")
+            self.assertEqual(tr_md["status"], "ok")
+            self.assertEqual(
+                tr_md["source_keys"],
+                ["xiaohongshu:6a240dfa0000000035029c74", "zhihu:9001001"],
+            )
+
+    # 验收 3：小红书直链 404 同 ID 三级降级找回（复用真实别墅案例 ID）
+    def test_03_404_fallback_same_id_and_snapshot(self) -> None:
+        villa = json.loads((FIXTURES_DIR / "villa_case.json").read_text(encoding="utf-8"))
+        item = CollectedItem.from_dict(villa)
+        with IntelStore(self.db_path) as store:
+            store.record_batch(
+                run_id="run-villa",
+                run_date="2026-12-25",
+                timezone="Asia/Shanghai",
+                window_start="2026-12-24T08:00:00+08:00",
+                window_end="2026-12-25T08:00:00+08:00",
+                profile_revision=1,
+                overall_status="ok",
+                memory_level="normal",
+                created_at="2026-12-25T08:00:00+08:00",
+            )
+            store.upsert_post(item, run_id="run-villa", run_date="2026-12-25")
+
+            # 3A：直链 404 -> 标题搜索存在相似标题干扰项，仅命中同 post_id
+            v_title = _FakeVerifier(
+                direct_ok=False,
+                direct_label="user_observed_404",
+                title_candidates=[
+                    {"post_id": "wrong_similar_id_999", "title": item.title},
+                    {"post_id": "6a240dfa0000000035029c74", "title": item.title},
+                ],
+            )
+            r1 = trace_source_key(store, item.source_key, verifier=v_title)
+            assert r1 is not None
+            self.assertTrue(r1.verified)
+            self.assertEqual(r1.resolved_via, "title_search_same_id")
+            self.assertEqual(r1.direct_status, "user_observed_404")
+            self.assertIn("title_search_same_id", r1.verified_paths)
+
+            # 3B：直链 404 + 标题搜索未命中同 ID -> 降级到作者主页命中同 post_id
+            v_profile = _FakeVerifier(
+                direct_ok=False,
+                direct_label="user_observed_404",
+                title_candidates=[{"post_id": "other_note_111", "title": item.title}],
+                profile_candidates=[
+                    {"post_id": "other_note_222", "title": "另一条"},
+                    {"post_id": "6a240dfa0000000035029c74", "title": item.title},
+                ],
+            )
+            r2 = trace_source_key(store, item.source_key, verifier=v_profile)
+            assert r2 is not None
+            self.assertTrue(r2.verified)
+            self.assertEqual(r2.resolved_via, "author_profile_same_id")
+            self.assertIn("author_profile_same_id", r2.verified_paths)
+
+            # 3C：全部未命中同 ID -> 严禁用相似标题顶替，降级返回本地证据快照
+            v_none = _FakeVerifier(
+                direct_ok=False,
+                direct_label="user_observed_404",
+                title_candidates=[{"post_id": "lookalike_id", "title": item.title}],
+                profile_candidates=[{"post_id": "another_id", "title": item.title}],
+            )
+            r3 = trace_source_key(store, item.source_key, verifier=v_none)
+            assert r3 is not None
+            self.assertFalse(r3.verified)
+            self.assertEqual(r3.resolved_via, "unverified_local_snapshot")
+            self.assertIn("七号院轰趴馆", r3.author)
+            self.assertIn("引导私信", r3.local_summary)
+            self.assertIsNotNone(r3.gap_note)
+
+    # 验收 4：作者 × 主题 90 天状态机全边界
+    def test_04_watch_90_day_state_machine_boundaries(self) -> None:
+        with IntelStore(self.db_path) as store:
+            # 同一作者在 career 与 frontier 两个主题独立计时
+            enroll_watch(
+                store,
+                platform="xiaohongshu",
+                author_id="u100",
+                author_name="普通开发者",
+                author_url="https://www.xiaohongshu.com/user/profile/u100",
+                topic_id="career",
+                tier="temp_watch",
+                enrolled_date="2026-01-01",
+            )
+            enroll_watch(
+                store,
+                platform="xiaohongshu",
+                author_id="u100",
+                author_name="普通开发者",
+                author_url="https://www.xiaohongshu.com/user/profile/u100",
+                topic_id="frontier",
+                tier="temp_watch",
+                enrolled_date="2026-01-01",
+            )
+            # 长期池作者
+            enroll_watch(
+                store,
+                platform="github",
+                author_id="gpumode",
+                author_name="GPU MODE",
+                author_url="https://www.gpumode.com/",
+                topic_id="frontier",
+                tier="long_term",
+                enrolled_date="2026-01-01",
+            )
+
+            # 生活帖、广告、转载、重复抓取、旧帖全部不续期
+            for kwargs in [
+                {"post_date": "2026-02-10", "is_relevant": True, "is_original": True, "is_lifestyle": True},
+                {"post_date": "2026-02-11", "is_relevant": True, "is_original": True, "is_ad": True},
+                {"post_date": "2026-02-12", "is_relevant": True, "is_original": False, "is_repost": True},
+                {"post_date": "2026-02-13", "is_relevant": True, "is_original": True, "is_duplicate_fetch": True},
+                {"post_date": "2025-12-20", "is_relevant": True, "is_original": True},  # 今天抓到的旧帖
+            ]:
+                renewed, _ = record_post_for_watch(
+                    store,
+                    author_key="xiaohongshu:u100",
+                    topic_id="career",
+                    **kwargs,
+                )
+                self.assertFalse(renewed)
+
+            # 仅给 frontier 主题发一条有效相关新原创（2026-02-15）-> 只续期 frontier，不连带续期 career
+            renewed_f, _ = record_post_for_watch(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="frontier",
+                post_date="2026-02-15",
+                is_relevant=True,
+                is_original=True,
+            )
+            self.assertTrue(renewed_f)
+
+            # 2026-01-01 + 89 天 = 2026-03-31 -> career 仍保留
+            ev89 = apply_watch_evaluation(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="career",
+                eval_date="2026-03-31",
+                watch_days=90,
+                coverage_ok=True,
+            )
+            self.assertEqual(ev89.elapsed_days, 89)
+            self.assertEqual(ev89.new_status, "active")
+
+            # 第 90 天（2026-04-01）如果发生覆盖断档 -> 标 needs_review，绝不自动移出！
+            ev90_gap = apply_watch_evaluation(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="career",
+                eval_date="2026-04-01",
+                watch_days=90,
+                coverage_ok=False,
+                coverage_gap_reason="login_required",
+            )
+            self.assertEqual(ev90_gap.new_status, "needs_review")
+            self.assertEqual(ev90_gap.action, "needs_review")
+
+            # 主题暂停时冻结判定
+            ev_paused = apply_watch_evaluation(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="career",
+                eval_date="2026-04-05",
+                watch_days=90,
+                topic_paused=True,
+                coverage_ok=True,
+            )
+            self.assertEqual(ev_paused.new_status, "paused")
+
+            # 恢复且覆盖可信满 90 天 -> career 移出活跃池并保留历史，frontier 依然 active（起点 2026-02-15）
+            ev90_ok = apply_watch_evaluation(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="career",
+                eval_date="2026-04-01",
+                watch_days=90,
+                coverage_ok=True,
+            )
+            self.assertEqual(ev90_ok.new_status, "expired")
+            self.assertEqual(ev90_ok.action, "expire_to_history")
+
+            ev_f = apply_watch_evaluation(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="frontier",
+                eval_date="2026-04-01",
+                watch_days=90,
+                coverage_ok=True,
+            )
+            self.assertEqual(ev_f.new_status, "active")
+            self.assertEqual(ev_f.anchor_date, "2026-02-15")
+
+            # 历史行未删除且可再激活
+            stored_expired = store.get_watch("xiaohongshu:u100", "career")
+            self.assertIsNotNone(stored_expired)
+            assert stored_expired is not None
+            self.assertEqual(stored_expired.expired_at, "2026-04-01")
+            reactivated = reactivate_watch(
+                store,
+                author_key="xiaohongshu:u100",
+                topic_id="career",
+                reactivated_date="2026-05-01",
+            )
+            self.assertEqual(reactivated.status, "active")
+            self.assertEqual(reactivated.enrolled_date, "2026-05-01")
+
+            # 长期池不套用 90 天自动退出
+            ev_lt = apply_watch_evaluation(
+                store,
+                author_key="github:gpumode",
+                topic_id="frontier",
+                eval_date="2026-12-25",
+                watch_days=90,
+                coverage_ok=True,
+            )
+            self.assertEqual(ev_lt.action, "long_term_periodic_review")
+            self.assertEqual(ev_lt.new_status, "active")
+
+    # 验收 5：单源故障隔离、双站 1.7.1 校验、OPML/RSS 离线解析
+    def test_05_fault_isolation_social_guard_and_rss_parser(self) -> None:
+        # 5A：小红书返回 login_required，知乎与公开 RSS 正常 -> 批次 partial，绝不抹掉正常结果
+        mock_client = _MockSocialClient(
+            status_payload={
+                "connected": True,
+                "version": "1.7.1",
+                "window_mode": "dedicated_window",
+                "minimize_required": True,
+                "busy": False,
+                "managed_windows": 0,
+            },
+            search_by_site={
+                "xiaohongshu": {"error": "login_required", "detail": "检测到登录墙"},
+                "zhihu": {
+                    "items": [
+                        {
+                            "post_id": "880011",
+                            "title": "CUDA 实习一面面经",
+                            "author": "知乎答主",
+                            "author_id": "zh_88",
+                            "url": "https://zhuanlan.zhihu.com/p/880011",
+                        }
+                    ]
+                },
+            },
+            read_by_url={
+                "https://zhuanlan.zhihu.com/p/880011": {
+                    "text": "北京暑期实习一面考察 warp divergence 和 shared memory bank conflict。",
+                    "truncated": False,
+                }
+            },
+        )
+        social_adapter = SocialMcpAdapter(
+            mock_client,
+            sites=["xiaohongshu", "zhihu"],
+            queries_by_site={"xiaohongshu": ["CUDA 实习", "Triton 实习"], "zhihu": ["CUDA 实习"]},
+        )
+
+        # 离线 RSS XML（不联网）
+        sample_atom = """<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>SGLang Releases</title>
+          <entry>
+            <id>tag:github.com,2008:Repository/sglang/v0.5.9</id>
+            <title>SGLang v0.5.9 RadixAttention Benchmark</title>
+            <link rel="alternate" href="https://github.com/sgl-project/sglang/releases/tag/v0.5.9" />
+            <updated>2026-12-25T05:00:00Z</updated>
+            <summary>Improved prefill throughput on Blackwell GPUs.</summary>
+          </entry>
+        </feed>
+        """
+        rss_adapter = RssOpmlAdapter(
+            feeds=[FeedSpec(title="SGLang Releases", xml_url="https://github.com/sgl-project/sglang/releases.atom")],
+            fetcher=lambda _url, _timeout: sample_atom,
+        )
+        normal_mem = MemoryStatus(memory_load_pct=65.0, total_phys_mb=16384.0, avail_phys_mb=5500.0)
+        res = run_collection(
+            settings=self.settings,
+            adapters=[rss_adapter, social_adapter],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            captured_at="2026-12-25T14:00:00+08:00",
+        )
+        self.assertEqual(res["overall_status"], "partial")
+        self.assertEqual(res["total_items_in_day"], 2)
+        # 小红书遇 login_required 立刻停止，绝不执行第 2 个查询词
+        xhs_calls = [c for c in mock_client.search_calls if c[0] == "xiaohongshu"]
+        self.assertEqual(len(xhs_calls), 1)
+        by_source = {s["source_id"]: s for s in res["sources"]}
+        self.assertEqual(by_source["social:xiaohongshu"]["status"], "blocked")
+        self.assertEqual(by_source["social:zhihu"]["status"], "ok")
+        self.assertEqual(by_source["rss:SGLang Releases"]["status"], "ok")
+
+        # 5B：旧版本 1.7.0 扩展必须被立即阻止，0 次站内搜索
+        old_client = _MockSocialClient(
+            status_payload={
+                "connected": True,
+                "version": "1.7.0",
+                "window_mode": "dedicated_window",
+                "minimize_required": True,
+                "busy": False,
+                "managed_windows": 0,
+            }
+        )
+        old_adapter = SocialMcpAdapter(old_client, sites=["xiaohongshu"])
+        res_old = run_collection(
+            settings=self.settings,
+            adapters=[old_adapter],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+        )
+        self.assertEqual(res_old["overall_status"], "blocked")
+        self.assertEqual(len(old_client.search_calls), 0)
+
+        # 5C：校验示例 OPML 离线解析与信源健康度统计
+        feeds = parse_opml(EXAMPLE_OPML)
+        self.assertGreaterEqual(len(feeds), 4)
+        with IntelStore(self.db_path) as store:
+            health = store.get_source_health_stats()
+            self.assertTrue(any(h["source_id"] == "rss:SGLang Releases" for h in health))
+
+    # 验收 6：零 C 盘写入护栏 + 零黑窗参数 + 三级内存安全阀
+    def test_06_c_drive_guard_silent_flags_and_memory_breaker(self) -> None:
+        # 6A：任何向 C 盘写盘的操作必须被拦截
+        for bad_path in ("C:\\temp\\forbidden.txt", "c:/Users/chn/Desktop/test.json", "C:\\intel.db"):
+            with self.assertRaises(UnsafeWritePathError):
+                assert_safe_write_path(bad_path)
+        with self.assertRaises(UnsafeWritePathError):
+            atomic_write_text("C:\\temp\\blocked.txt", "no")
+        with self.assertRaises(UnsafeWritePathError):
+            IntelStore("C:\\temp\\blocked.db")
+
+        # 6B：接管运行态后临时目录全在 D 盘且禁用 pycache
+        dirs = configure_d_drive_runtime(self.runtime_dir)
+        self.assertTrue(os.environ["TMP"].upper().startswith("D:"))
+        self.assertTrue(os.environ["TEMP"].upper().startswith("D:"))
+        self.assertTrue(os.environ["SQLITE_TMPDIR"].upper().startswith("D:"))
+        self.assertEqual(Path(os.environ["TMP"]).resolve(), dirs["tmp"].resolve())
+        self.assertTrue(sys.dont_write_bytecode)
+
+        # 6C：Windows 下子进程强制带 CREATE_NO_WINDOW
+        if os.name == "nt":
+            kw = silent_subprocess_kwargs()
+            self.assertEqual(kw["creationflags"], 0x08000000)
+            self.assertEqual(kw["startupinfo"].wShowWindow, 0)
+
+        # 6D：三级内存熔断（高压跳过 Chrome 双站，仅跑公开源；极危整批退让）
+        pub = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="public")
+        soc = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="social")
+
+        high_mem = MemoryStatus(memory_load_pct=92.0, total_phys_mb=16384.0, avail_phys_mb=900.0)
+        res_high = run_collection(
+            settings=self.settings,
+            adapters=[pub, soc],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=high_mem,
+        )
+        self.assertEqual(res_high["memory_level"], "high_pressure")
+        self.assertEqual(res_high["overall_status"], "partial")
+        # 公开源 2 条成功入库，双站源被高压熔断跳过（0 条入库）
+        self.assertEqual(res_high["total_items_in_day"], 2)
+        self.assertTrue(any(s["status"] == "deferred_high_memory" for s in res_high["sources"]))
+
+        crit_mem = MemoryStatus(memory_load_pct=97.0, total_phys_mb=16384.0, avail_phys_mb=380.0)
+        dec = evaluate_memory_guard(crit_mem)
+        self.assertEqual(dec.level, "critical")
+        self.assertFalse(dec.allow_public)
+        self.assertFalse(dec.allow_social)
+
+        res_crit = run_collection(
+            settings=self.settings,
+            adapters=[pub, soc],
+            run_date="2026-12-26",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=crit_mem,
+        )
+        self.assertEqual(res_crit["overall_status"], "deferred_high_memory")
+        self.assertEqual(res_crit["total_items_in_day"], 0)
+
+    # 验收 7：生效偏好配置临时 overrides 边界正确读取（隔离测试，不改用户真实配置）
+    def test_07_profile_overrides_readonly(self) -> None:
+        temp_profile = self.sandbox_root / "isolated_profile.json"
+        raw = json.loads(EXAMPLE_PROFILE.read_text(encoding="utf-8"))
+        raw["overrides"] = [
+            {
+                "start": "2026-12-25",
+                "end": "2027-01-07",
+                "lane": "frontier",
+                "set": {"enabled": False},
+            }
+        ]
+        temp_profile.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        eff_in, _ = load_effective_profile(self.settings, run_date="2026-12-25", profile_file=temp_profile)
+        eff_out, _ = load_effective_profile(self.settings, run_date="2027-01-08", profile_file=temp_profile)
+        self.assertFalse(eff_in["lanes"]["frontier"]["enabled"])
+        self.assertTrue(eff_out["lanes"]["frontier"]["enabled"])
+
+
+if __name__ == "__main__":
+    unittest.main()
