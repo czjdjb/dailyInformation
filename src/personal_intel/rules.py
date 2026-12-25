@@ -18,7 +18,7 @@ STRONG_AD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 SOFT_PROMO_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("引导私信", re.compile(r"(私信|dd|踢我|后台回复|评论区扣|vx|微信|加我领|主页联系方式)", re.I)),
+    ("引导私信", re.compile(r"(私信|(?<![a-zA-Z])dd(?![a-zA-Z])|踢我|后台回复|评论区扣|(?<![a-zA-Z])vx(?![a-zA-Z])|微信|加我领|主页联系方式)", re.I)),
     ("资料引流", re.compile(r"(免费领资料|打包发送|面试题库|八股文pdf)", re.I)),
 ]
 
