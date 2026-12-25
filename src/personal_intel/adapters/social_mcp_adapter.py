@@ -113,24 +113,54 @@ def validate_social_status(
 
 
 class StdioSocialMcpClient:
-    """真机连接本机 daily_social_reader server.py 的无黑窗只读 MCP 客户端。"""
+    """真机连接本机 daily_social_reader server.py 的无黑窗只读 MCP 客户端（单会话复用同一个最小化窗口）。"""
 
     def __init__(self, python_exe: str | Path, server_script: str | Path) -> None:
         self.python_exe = str(python_exe)
         self.server_script = str(server_script)
+        self._thread: Any = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ready_evt: Any = None
+        self._stop_evt: Any = None
+        self._session: Any = None
+        self._init_error: str | None = None
 
-    def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if name not in ALLOWED_MCP_TOOLS:
-            raise PermissionError(f"只读策略禁止调用未在白名单的工具: {name}")
-        return asyncio.run(self._call_tool_async(name, arguments))
+    def open(self) -> None:
+        if self._session is not None:
+            return
+        import threading
 
-    async def _call_tool_async(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self._ready_evt = threading.Event()
+        self._init_error = None
+
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            self._loop = loop
+            try:
+                loop.run_until_complete(self._session_main())
+            except Exception as exc:
+                self._init_error = str(exc)
+                self._ready_evt.set()
+            finally:
+                loop.close()
+
+        self._thread = threading.Thread(target=_runner, daemon=True)
+        self._thread.start()
+        self._ready_evt.wait(timeout=20)
+        if self._init_error:
+            raise RuntimeError(self._init_error)
+
+    async def _session_main(self) -> None:
         try:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
         except ImportError as exc:
-            return {"error": "mcp_package_missing", "detail": str(exc)}
+            self._init_error = f"mcp_package_missing: {exc}"
+            self._ready_evt.set()
+            return
 
+        self._stop_evt = asyncio.Event()
         env = dict(os.environ)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         params = StdioServerParameters(
@@ -143,19 +173,62 @@ class StdioSocialMcpClient:
             async with stdio_client(params) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
-                    result = await session.call_tool(name, arguments)
-                    texts = [
-                        getattr(block, "text", "")
-                        for block in getattr(result, "content", [])
-                        if getattr(block, "text", "")
-                    ]
-                    joined = "\n".join(texts).strip()
-                    if not joined:
-                        return {"error": "empty_mcp_response"}
-                    try:
-                        return json.loads(joined)
-                    except json.JSONDecodeError:
-                        return {"error": "non_json_response", "detail": joined[:300]}
+                    self._session = session
+                    self._ready_evt.set()
+                    await self._stop_evt.wait()
+                    self._session = None
+
+    def close(self) -> None:
+        if self._loop and self._stop_evt:
+            try:
+                self._loop.call_soon_threadsafe(self._stop_evt.set)
+            except Exception:
+                pass
+        if self._thread:
+            self._thread.join(timeout=5)
+            self._thread = None
+        self._loop = None
+        self._stop_evt = None
+        self._session = None
+
+    def __enter__(self) -> "StdioSocialMcpClient":
+        self.open()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name not in ALLOWED_MCP_TOOLS:
+            raise PermissionError(f"只读策略禁止调用未在白名单的工具: {name}")
+        auto_open = self._session is None
+        if auto_open:
+            self.open()
+        try:
+            assert self._loop is not None and self._session is not None
+            fut = asyncio.run_coroutine_threadsafe(
+                self._invoke_on_session(name, arguments),
+                self._loop,
+            )
+            return fut.result(timeout=95)
+        finally:
+            if auto_open:
+                self.close()
+
+    async def _invoke_on_session(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = await self._session.call_tool(name, arguments)
+        texts = [
+            getattr(block, "text", "")
+            for block in getattr(result, "content", [])
+            if getattr(block, "text", "")
+        ]
+        joined = "\n".join(texts).strip()
+        if not joined:
+            return {"error": "empty_mcp_response"}
+        try:
+            return json.loads(joined)
+        except json.JSONDecodeError:
+            return {"error": "non_json_response", "detail": joined[:300]}
 
     def social_status(self) -> dict[str, Any]:
         return self._call_tool("social_status", {})
@@ -215,6 +288,29 @@ class SocialMcpAdapter(SourceAdapter):
         return [f"{t} {angle}".strip() for t in terms]
 
     def fetch(self, ctx: RunContext) -> list[SourceRunResult]:
+        opened_here = False
+        if hasattr(self._client, "open") and hasattr(self._client, "close"):
+            try:
+                self._client.open()  # type: ignore[attr-defined]
+                opened_here = True
+            except Exception as exc:
+                return [
+                    SourceRunResult(
+                        source_id=f"social:{site}",
+                        platform=site,
+                        status="blocked",
+                        error_code="mcp_unavailable",
+                        error_detail=str(exc),
+                    )
+                    for site in self._sites
+                ]
+        try:
+            return self._fetch_connected(ctx)
+        finally:
+            if opened_here:
+                self._client.close()  # type: ignore[attr-defined]
+
+    def _fetch_connected(self, ctx: RunContext) -> list[SourceRunResult]:
         try:
             status_resp = self._client.social_status()
         except Exception as exc:
@@ -273,8 +369,10 @@ class SocialMcpAdapter(SourceAdapter):
                 if not blocked_code:
                     ferr = _extract_error_code(fr)
                     if ferr:
-                        blocked_code = ferr
-                        blocked_detail = str(fr.get("detail") or fr.get("message") or ferr)
+                        # 仅遇登录/验证/最小化失败/版本错等硬阻断才停整站；若首页仅页面超时，允许降级继续轻量搜索补盲
+                        if ferr in STOP_ERROR_CODES or not self._search_enabled:
+                            blocked_code = ferr
+                            blocked_detail = str(fr.get("detail") or fr.get("message") or ferr)
                     else:
                         for raw in fr.get("items") or []:
                             # 漏斗初筛：无关生活帖/强广告在进详情页前直接过滤，绝不点击

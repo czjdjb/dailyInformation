@@ -63,8 +63,12 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
             )
 
     effective_output_root = args.output_root
-    if effective_output_root is None and args.mode == "offline":
-        effective_output_root = settings.get("offline_output_root") or str(Path(settings["runtime_dir"]) / "test_output")
+    effective_db_path = args.db_path
+    if args.mode == "offline":
+        if effective_output_root is None:
+            effective_output_root = settings.get("offline_output_root") or str(Path(settings["runtime_dir"]) / "test_output")
+        if effective_db_path is None:
+            effective_db_path = str(Path(effective_output_root) / "offline.db")
 
     summary = run_collection(
         settings=settings,
@@ -72,7 +76,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
         run_date=args.date,
         profile_file=args.profile_file,
         output_root=effective_output_root,
-        db_path=args.db_path,
+        db_path=effective_db_path,
         only_kind=args.only,
     )
     _print_json(summary)
