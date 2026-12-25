@@ -12,14 +12,22 @@
   "rss": {
     "enabled": true,
     "opml_path": "D:/dailyInformation/code/config/feeds.example.opml",
-    "timeout_seconds": 15,
-    "max_items_per_feed": 30
+    "timeout_seconds": 12,
+    "max_items_per_feed": 20,
+    "max_workers": 4,
+    "lookback_hours": 72
+  },
+  "v2ex": {
+    "enabled": true,
+    "nodes": ["jobs", "programmer"],
+    "timeout_seconds": 10,
+    "lookback_hours": 72
   },
   "social_mcp": {
     "enabled": false,
     "python_exe": "D:/chatgpt/local-tools/runtime/python-env/Scripts/python.exe",
     "server_script": "D:/chatgpt/local-tools/social-reader/server.py",
-    "expected_version": "1.7.2",
+    "expected_version": "1.7.3",
     "sites": ["xiaohongshu", "zhihu"],
     "feed_enabled": true,
     "feed_limit": 30,
@@ -30,7 +38,8 @@
     "max_queries_per_site": 2
   },
   "novelty": {
-    "resurface_gap_days": 30
+    "resurface_gap_days": 30,
+    "topics_path": "D:/dailyInformation/code/config/topics.example.json"
   },
   "memory_guard": {
     "high_pressure_pct": 90,

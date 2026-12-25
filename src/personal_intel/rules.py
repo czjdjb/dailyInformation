@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -122,12 +124,40 @@ def career_allows_overseas(effective_profile: dict[str, Any]) -> bool:
     return "海外" in joined
 
 
-def extract_topic_tags(item: CollectedItem) -> list[str]:
+_TOPIC_CACHE: dict[str, list[tuple[str, re.Pattern[str]]]] = {}
+
+
+def load_topic_patterns(topics_path: str | Path | None = None) -> list[tuple[str, re.Pattern[str]]]:
+    """优先从可配置 JSON 词典热加载细分话题正则，不存在时回退内置词典。"""
+    if topics_path:
+        key = str(Path(topics_path).resolve(strict=False))
+        if key in _TOPIC_CACHE:
+            return _TOPIC_CACHE[key]
+        p = Path(topics_path)
+        if p.exists():
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+            compiled: list[tuple[str, re.Pattern[str]]] = []
+            for row in data.get("topics", []):
+                tag = str(row.get("tag") or "").strip()
+                pat = str(row.get("pattern") or "").strip()
+                if tag and pat:
+                    compiled.append((tag, re.compile(pat, re.I)))
+            if compiled:
+                _TOPIC_CACHE[key] = compiled
+                return compiled
+    return TOPIC_TAG_PATTERNS
+
+
+def extract_topic_tags(
+    item: CollectedItem,
+    *,
+    topics_path: str | Path | None = None,
+) -> list[str]:
     """从标题、正文与评论预览中提取细分话题/考点标签，用于历史新旧对比。"""
     comment_texts = " ".join(str(c.get("text") or "") for c in item.comments_preview[:10])
     corpus = "\n".join(filter(None, [item.title, item.summary, item.text[:2500], comment_texts]))
     tags: list[str] = list(item.topic_tags)
-    for label, pattern in TOPIC_TAG_PATTERNS:
+    for label, pattern in load_topic_patterns(topics_path):
         if pattern.search(corpus) and label not in tags:
             tags.append(label)
     return tags
@@ -176,7 +206,12 @@ def is_feed_card_promising(card: dict[str, Any], effective_profile: dict[str, An
     return False, "与当前关注方向弱相关"
 
 
-def screen_item(item: CollectedItem, effective_profile: dict[str, Any]) -> CollectedItem:
+def screen_item(
+    item: CollectedItem,
+    effective_profile: dict[str, Any],
+    *,
+    topics_path: str | Path | None = None,
+) -> CollectedItem:
     """按生效偏好与审核指南执行纯本地分 lane、仅国内过滤、话题提取与商业信号初标。"""
     comment_texts = " ".join(str(c.get("text") or "") for c in item.comments_preview[:10])
     corpus = "\n".join(filter(None, [item.title, item.summary, item.text, item.author, comment_texts]))
@@ -267,5 +302,5 @@ def screen_item(item: CollectedItem, effective_profile: dict[str, Any]) -> Colle
     else:
         item.review_status = "needs_llm_review"
 
-    item.topic_tags = extract_topic_tags(item)
+    item.topic_tags = extract_topic_tags(item, topics_path=topics_path)
     return item

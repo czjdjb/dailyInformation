@@ -1,13 +1,15 @@
-"""纯 Python 公开科技源适配器：支持 OPML、RSS 2.0、Atom 1.0、GitHub Releases 与 arXiv。"""
+"""纯 Python 公开科技源适配器：支持 OPML 并发抓取、RSS/Atom 解析与综合博客/arXiv 精准关键词过滤。"""
 
 from __future__ import annotations
 
 import datetime as dt
 import email.utils
+import re
 import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -19,6 +21,16 @@ from .base import RunContext, SourceAdapter
 ATOM_NS = "{http://www.w3.org/2005/Atom}"
 DC_NS = "{http://purl.org/dc/elements/1.1/}"
 
+# 综合博客/arXiv 强相关过滤（防止无关论文或通用新闻灌水）
+FRONTIER_KEYWORD_RE = re.compile(
+    r"\b(GPU|CUDA|Triton|CUTLASS|CuTe|PTX|vLLM|SGLang|FlashAttention|FlashInfer|TensorRT|llama\.cpp|"
+    r"kernel|inference|serving|KV\s*cache|PagedAttention|RadixAttention|speculative|quantization|FP8|FP4|"
+    r"MoE|MLA|NCCL|NVLink|RDMA|Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|RL\s*infra|"
+    r"prefill|decode|throughput|latency|parallelism|compiler|MLIR|torch\.compile|DeepSeek|DFlash)\b|"
+    r"算子|推理|显存|量化|投机解码|内核|调度|集群",
+    re.I,
+)
+
 
 @dataclass(frozen=True)
 class FeedSpec:
@@ -26,6 +38,7 @@ class FeedSpec:
     xml_url: str
     html_url: str = ""
     category: str = "frontier"
+    filter_mode: str = "all"  # all | keyword
 
 
 def parse_opml(opml_path: str | Path) -> list[FeedSpec]:
@@ -40,7 +53,16 @@ def parse_opml(opml_path: str | Path) -> list[FeedSpec]:
         title = (outline.attrib.get("text") or outline.attrib.get("title") or xml_url).strip()
         html_url = (outline.attrib.get("htmlUrl") or outline.attrib.get("htmlurl") or "").strip()
         category = (outline.attrib.get("category") or "frontier").strip()
-        feeds.append(FeedSpec(title=title, xml_url=xml_url, html_url=html_url, category=category))
+        filter_mode = (outline.attrib.get("filterMode") or "all").strip().lower()
+        feeds.append(
+            FeedSpec(
+                title=title,
+                xml_url=xml_url,
+                html_url=html_url,
+                category=category,
+                filter_mode=filter_mode,
+            )
+        )
     return feeds
 
 
@@ -79,8 +101,6 @@ def _parse_datetime(raw: str | None) -> str | None:
 def _strip_tags(raw: str | None) -> str:
     if not raw:
         return ""
-    import re
-
     clean = re.sub(r"<[^>]+>", " ", raw)
     return re.sub(r"\s+", " ", clean).strip()
 
@@ -96,7 +116,6 @@ def parse_feed_xml(
     root = ET.fromstring(xml_text)
     items: list[CollectedItem] = []
 
-    # Atom 1.0（GitHub Releases / 博客 Atom）
     if root.tag == f"{ATOM_NS}feed" or root.tag.endswith("}feed") or root.tag == "feed":
         ns = ATOM_NS if root.tag.startswith("{") else ""
         for entry in root.findall(f"{ns}entry")[:max_items]:
@@ -137,12 +156,12 @@ def parse_feed_xml(
                     captured_at=captured_at,
                     text=summary[:4000],
                     summary=summary[:300],
+                    discovery_mode="rss",
                     source_id=f"rss:{feed.title}",
                 )
             )
         return items
 
-    # RSS 2.0（arXiv / 工程博客 RSS）
     channel = root.find("channel")
     entries = channel.findall("item") if channel is not None else root.findall(".//item")
     for el in entries[:max_items]:
@@ -173,6 +192,7 @@ def parse_feed_xml(
                 captured_at=captured_at,
                 text=desc[:4000],
                 summary=desc[:300],
+                discovery_mode="rss",
                 source_id=f"rss:{feed.title}",
             )
         )
@@ -180,7 +200,7 @@ def parse_feed_xml(
 
 
 class RssOpmlAdapter(SourceAdapter):
-    """公开 RSS/OPML 适配器，默认纯标准库实现、0 API Key、单源故障隔离。"""
+    """公开 RSS/OPML 适配器：限并发纯标准库抓取、0 API Key、单源故障隔离与综合源关键词过滤。"""
 
     source_kind = "public"
 
@@ -190,23 +210,28 @@ class RssOpmlAdapter(SourceAdapter):
         feeds: list[FeedSpec] | None = None,
         opml_path: str | Path | None = None,
         fetcher: Callable[[str, int], str] | None = None,
-        timeout_seconds: int = 15,
-        max_items_per_feed: int = 30,
+        timeout_seconds: int = 12,
+        max_items_per_feed: int = 20,
+        max_workers: int = 4,
+        lookback_hours_override: int | None = None,
     ) -> None:
         self._feeds = feeds
         self._opml_path = Path(opml_path) if opml_path else None
         self._fetcher = fetcher or self._default_http_fetch
         self._timeout = timeout_seconds
         self._max_items = max_items_per_feed
+        self._max_workers = max(1, min(6, max_workers))
+        self._lookback_hours_override = lookback_hours_override
 
     @staticmethod
     def _default_http_fetch(url: str, timeout: int) -> str:
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "personal-intel-collector/0.1 (readonly-rss)"},
+            headers={"User-Agent": "Mozilla/5.0 personal-intel-collector/0.2 (readonly-rss)"},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
+            # 上限 4MB，既完整解析大型 Release Atom 又避免异常响应爆内存
+            raw = resp.read(4 * 1024 * 1024)
         return raw.decode("utf-8", errors="replace")
 
     def _resolve_feeds(self) -> list[FeedSpec]:
@@ -216,8 +241,50 @@ class RssOpmlAdapter(SourceAdapter):
             return parse_opml(self._opml_path)
         return []
 
+    def _fetch_one(self, feed: FeedSpec, ctx: RunContext, win_start: dt.datetime) -> SourceRunResult:
+        t0 = time.perf_counter()
+        source_id = f"rss:{feed.title}"
+        platform = _infer_platform(feed.xml_url, feed.html_url)
+        try:
+            xml_text = self._fetcher(feed.xml_url, self._timeout)
+            parsed = parse_feed_xml(
+                xml_text,
+                feed=feed,
+                captured_at=ctx.captured_at,
+                max_items=self._max_items,
+            )
+            selected: list[CollectedItem] = []
+            for item in parsed:
+                if item.published_at:
+                    pub_dt = dt.datetime.fromisoformat(item.published_at)
+                    if pub_dt < win_start:
+                        continue
+                if feed.filter_mode == "keyword":
+                    blob = f"{item.title}\n{item.summary}\n{item.text[:800]}"
+                    if not FRONTIER_KEYWORD_RE.search(blob):
+                        continue
+                selected.append(item)
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            return SourceRunResult(
+                source_id=source_id,
+                platform=platform,
+                status="ok" if selected else "empty",
+                items=selected,
+                fetched_count=len(selected),
+                duration_ms=elapsed_ms,
+            )
+        except (urllib.error.URLError, TimeoutError, ET.ParseError, OSError, ValueError) as exc:
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            return SourceRunResult(
+                source_id=source_id,
+                platform=platform,
+                status="error",
+                error_code=type(exc).__name__,
+                error_detail=str(exc)[:240],
+                duration_ms=elapsed_ms,
+            )
+
     def fetch(self, ctx: RunContext) -> list[SourceRunResult]:
-        results: list[SourceRunResult] = []
         feeds = self._resolve_feeds()
         if not feeds:
             return [
@@ -229,48 +296,14 @@ class RssOpmlAdapter(SourceAdapter):
                 )
             ]
 
-        win_start = dt.datetime.fromisoformat(ctx.window_start)
-        for feed in feeds:
-            t0 = time.perf_counter()
-            source_id = f"rss:{feed.title}"
-            platform = _infer_platform(feed.xml_url, feed.html_url)
-            try:
-                xml_text = self._fetcher(feed.xml_url, self._timeout)
-                parsed = parse_feed_xml(
-                    xml_text,
-                    feed=feed,
-                    captured_at=ctx.captured_at,
-                    max_items=self._max_items,
-                )
-                # 若条目有明确发布时间，过滤早于时间窗的历史条目；缺失发布时间的保留并交由下游核查
-                in_window: list[CollectedItem] = []
-                for item in parsed:
-                    if item.published_at:
-                        pub_dt = dt.datetime.fromisoformat(item.published_at)
-                        if pub_dt < win_start:
-                            continue
-                    in_window.append(item)
-                elapsed_ms = int((time.perf_counter() - t0) * 1000)
-                results.append(
-                    SourceRunResult(
-                        source_id=source_id,
-                        platform=platform,
-                        status="ok" if in_window else "empty",
-                        items=in_window,
-                        fetched_count=len(in_window),
-                        duration_ms=elapsed_ms,
-                    )
-                )
-            except (urllib.error.URLError, TimeoutError, ET.ParseError, OSError, ValueError) as exc:
-                elapsed_ms = int((time.perf_counter() - t0) * 1000)
-                results.append(
-                    SourceRunResult(
-                        source_id=source_id,
-                        platform=platform,
-                        status="error",
-                        error_code=type(exc).__name__,
-                        error_detail=str(exc),
-                        duration_ms=elapsed_ms,
-                    )
-                )
-        return results
+        if self._lookback_hours_override is not None:
+            win_end = dt.datetime.fromisoformat(ctx.window_end)
+            win_start = win_end - dt.timedelta(hours=self._lookback_hours_override)
+        else:
+            win_start = dt.datetime.fromisoformat(ctx.window_start)
+
+        if len(feeds) == 1 or self._max_workers == 1:
+            return [self._fetch_one(f, ctx, win_start) for f in feeds]
+
+        with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
+            return list(pool.map(lambda f: self._fetch_one(f, ctx, win_start), feeds))

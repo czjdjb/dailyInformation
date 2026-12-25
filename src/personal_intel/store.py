@@ -687,6 +687,69 @@ class IntelStore:
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_watch(r) for r in rows]
 
+    def get_author_summary(self, author_key: str) -> dict[str, Any]:
+        """伯乐式本地作者回溯画像：统计发帖数、有效占比、商业信号、覆盖话题与当前追踪态。"""
+        plat, _, aid = author_key.partition(":")
+        arow = self._conn.execute(
+            "SELECT * FROM authors WHERE author_key = ?",
+            (author_key,),
+        ).fetchone()
+        prows = self._conn.execute(
+            """
+            SELECT source_key, title, lane, published_display, captured_at,
+                   is_relevant, review_status, ad_signals_json, topic_tags_json, canonical_url
+            FROM posts
+            WHERE platform = ? AND author_id = ?
+            ORDER BY captured_at DESC
+            """,
+            (plat, aid),
+        ).fetchall()
+        watches = [
+            w.__dict__
+            for w in self.list_watches()
+            if w.author_key == author_key
+        ]
+        total = len(prows)
+        relevant = sum(1 for r in prows if r["is_relevant"] and r["review_status"] != "ad_flagged")
+        ad_count = sum(1 for r in prows if r["review_status"] == "ad_flagged")
+        tags: dict[str, int] = {}
+        samples: list[dict[str, Any]] = []
+        for r in prows:
+            for t in json.loads(r["topic_tags_json"]):
+                tags[t] = tags.get(t, 0) + 1
+            if len(samples) < 8:
+                samples.append(
+                    {
+                        "source_key": r["source_key"],
+                        "title": r["title"],
+                        "lane": r["lane"],
+                        "published": r["published_display"],
+                        "review_status": r["review_status"],
+                        "url": r["canonical_url"],
+                    }
+                )
+        if ad_count > 0 and ad_count >= relevant:
+            suggestion = "疑似商业推广号，建议本地屏蔽（watch-mute）或不纳入追踪"
+        elif relevant >= 3 and ad_count == 0:
+            suggestion = "持续产出高质量相关内容，建议评估纳入长期池（long_term）"
+        elif relevant >= 1:
+            suggestion = "样本量尚少或混发，建议先纳入 90 天临时观察池（temp_watch）"
+        else:
+            suggestion = "本地样本不足，请先查看公开主页再决定"
+        return {
+            "author_key": author_key,
+            "author_name": arow["latest_name"] if arow else "",
+            "author_url": arow["author_url"] if arow else "",
+            "local_post_count": total,
+            "relevant_non_ad_count": relevant,
+            "ad_flagged_count": ad_count,
+            "relevant_ratio": round(relevant / total, 3) if total else 0.0,
+            "top_topics": sorted(tags.items(), key=lambda x: x[1], reverse=True)[:6],
+            "watch_records": watches,
+            "suggestion": suggestion,
+            "recent_posts": samples,
+        }
+
     def get_source_health_stats(self) -> list[dict[str, Any]]:
         """借鉴伯乐 Skill 的信源健康统计：成功率、有效新增率与重复率。"""
         rows = self._conn.execute(

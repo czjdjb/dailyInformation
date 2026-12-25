@@ -18,6 +18,8 @@ if str(SRC_DIR) not in sys.path:
 from personal_intel.adapters.fixture_adapter import FixtureAdapter
 from personal_intel.adapters.rss_adapter import FeedSpec, RssOpmlAdapter, parse_feed_xml, parse_opml
 from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter
+from personal_intel.adapters.v2ex_adapter import V2exPublicAdapter
+from personal_intel.cli import main as cli_main
 from personal_intel.config_loader import load_effective_profile, load_settings
 from personal_intel.exporter import render_clean_daily_report, sync_report_directory
 from personal_intel.lifecycle import (
@@ -28,6 +30,7 @@ from personal_intel.lifecycle import (
 )
 from personal_intel.models import CollectedItem, SourceRunResult
 from personal_intel.pipeline import run_collection
+from personal_intel.rules import extract_topic_tags
 from personal_intel.safety import (
     MemoryStatus,
     UnsafeWritePathError,
@@ -863,6 +866,188 @@ class Stage1AcceptanceTests(unittest.TestCase):
             self.assertIn("今日新增量与久违重提", report_md)
             self.assertIn("某大厂 AI Infra 暑期实习一面挂复盘", report_md)
             self.assertIn("vLLM v0.8.5 Release", report_md)
+
+    # 验收 11：V2EX 公开只读适配器与 OPML keyword 精准过滤
+    def test_11_v2ex_adapter_and_keyword_rss_filter(self) -> None:
+        now_ts = 1798192800  # 2026-12-25T18:00:00+08:00
+        mock_v2ex_json = json.dumps(
+            [
+                {
+                    "id": 1100001,
+                    "title": "[北京] 某大模型公司招 AI Infra / CUDA 推理实习生",
+                    "content": "方向是 vLLM 和 Triton 算子优化，北京海淀。",
+                    "url": "https://www.v2ex.com/t/1100001",
+                    "created": now_ts - 3600,
+                    "replies": 14,
+                    "member": {"username": "infra_hr"},
+                },
+                {
+                    "id": 1100002,
+                    "title": "[新加坡海外岗] Senior CUDA Engineer",
+                    "content": "Singapore onsite AI Infra position.",
+                    "url": "https://www.v2ex.com/t/1100002",
+                    "created": now_ts - 3600,
+                    "replies": 3,
+                    "member": {"username": "sg_recruiter"},
+                },
+                {
+                    "id": 1100003,
+                    "title": "求推荐一款好用的机械键盘",
+                    "content": "平时打字办公用。",
+                    "url": "https://www.v2ex.com/t/1100003",
+                    "created": now_ts - 3600,
+                    "replies": 22,
+                    "member": {"username": "typing_fan"},
+                },
+            ],
+            ensure_ascii=False,
+        )
+        v2ex_adapter = V2exPublicAdapter(nodes=["jobs"], fetcher=lambda _u, _t: mock_v2ex_json)
+
+        sample_arxiv = """<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0"><channel><title>arXiv cs.DC</title>
+          <item>
+            <title>Fast FP8 FlashAttention Kernel for Blackwell GPUs</title>
+            <link>https://arxiv.org/abs/2612.99999</link>
+            <guid>oai:arXiv.org:2612.99999</guid>
+            <pubDate>Fri, 25 Dec 2026 05:00:00 GMT</pubDate>
+            <description>CUDA and Triton inference serving optimization.</description>
+          </item>
+          <item>
+            <title>A Survey of Classic Database Lock Protocols in 1990s</title>
+            <link>https://arxiv.org/abs/2612.88888</link>
+            <guid>oai:arXiv.org:2612.88888</guid>
+            <pubDate>Fri, 25 Dec 2026 05:00:00 GMT</pubDate>
+            <description>Unrelated legacy transaction locking study.</description>
+          </item>
+        </channel></rss>"""
+        rss_adapter = RssOpmlAdapter(
+            feeds=[FeedSpec(title="arXiv cs.DC", xml_url="https://rss.arxiv.org/rss/cs.DC", filter_mode="keyword")],
+            fetcher=lambda _u, _t: sample_arxiv,
+        )
+        normal_mem = MemoryStatus(memory_load_pct=65.0, total_phys_mb=16384.0, avail_phys_mb=5000.0)
+        res = run_collection(
+            settings=self.settings,
+            adapters=[v2ex_adapter, rss_adapter],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            captured_at="2026-12-25T18:30:00+08:00",
+        )
+        self.assertEqual(res["overall_status"], "ok")
+        # V2EX 只留国内 AI Infra 岗（排除海外岗与键盘帖），arXiv 只留 GPU/推理（排除无关数据库论文）
+        self.assertEqual(res["total_items_in_day"], 2)
+        with IntelStore(self.db_path) as store:
+            self.assertIsNotNone(store.get_post("v2ex:1100001"))
+            self.assertIsNone(store.get_post("v2ex:1100002"))
+            self.assertIsNone(store.get_post("v2ex:1100003"))
+            self.assertIsNotNone(store.get_post("arxiv:oai:arXiv.org:2612.99999"))
+            self.assertIsNone(store.get_post("arxiv:oai:arXiv.org:2612.88888"))
+
+    # 验收 12：可配置话题词典热加载（识别国产卡、MegaKernel、One Model One Engine 等）
+    def test_12_configurable_topic_dictionary(self) -> None:
+        topics_file = PROJECT_ROOT / "config" / "topics.example.json"
+        item = CollectedItem(
+            source_key="xiaohongshu:topic_test_01",
+            platform="xiaohongshu",
+            post_id="topic_test_01",
+            title="国产算力卡燧原/沐曦推理适配与 Mirage MegaKernel 对比",
+            canonical_url="https://www.xiaohongshu.com/explore/topic_test_01",
+            captured_at="2026-12-25T19:00:00+08:00",
+            text="讨论了 One Model One Engine 与 SparseMLA 在 B200 TMA 上的实践。",
+        )
+        tags = extract_topic_tags(item, topics_path=topics_file)
+        self.assertIn("国产算力卡适配", tags)
+        self.assertIn("MegaKernel 与算子融合", tags)
+        self.assertIn("One Model One Engine", tags)
+        self.assertIn("MLA 与稀疏注意力", tags)
+        self.assertIn("CUTLASS/CuTe/TMA", tags)
+
+    # 验收 13：作者追踪池 CLI 与伯乐式本地作者画像
+    def test_13_author_watch_cli_and_review(self) -> None:
+        local_cfg = self.sandbox_root / "settings_cli.json"
+        local_cfg.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        with IntelStore(self.db_path) as store:
+            store.record_batch(
+                run_id="run-cli-test",
+                run_date="2026-12-25",
+                timezone="Asia/Shanghai",
+                window_start="2026-12-24T19:00:00+08:00",
+                window_end="2026-12-25T19:00:00+08:00",
+                profile_revision=2,
+                overall_status="ok",
+                memory_level="normal",
+                created_at="2026-12-25T19:00:00+08:00",
+            )
+            store.upsert_post(
+                CollectedItem(
+                    source_key="zhihu:cli_post_1",
+                    platform="zhihu",
+                    post_id="cli_post_1",
+                    lane="frontier",
+                    region="cn_mainland",
+                    title="低时延推理复盘",
+                    author="溪枬",
+                    author_id="xinan_01",
+                    author_url="https://www.zhihu.com/people/xinan_01",
+                    canonical_url="https://zhuanlan.zhihu.com/p/cli_post_1",
+                    captured_at="2026-12-25T19:00:00+08:00",
+                    topic_tags=["MegaKernel 与算子融合"],
+                    review_status="clear_pass",
+                ),
+                run_id="run-cli-test",
+                run_date="2026-12-25",
+            )
+
+        self.assertEqual(
+            cli_main(
+                [
+                    "--settings",
+                    str(local_cfg),
+                    "watch-add",
+                    "--platform",
+                    "zhihu",
+                    "--author-id",
+                    "xinan_01",
+                    "--author-name",
+                    "溪枬",
+                    "--topic",
+                    "frontier",
+                    "--tier",
+                    "temp_watch",
+                    "--date",
+                    "2026-12-25",
+                ]
+            ),
+            0,
+        )
+        self.assertEqual(
+            cli_main(
+                [
+                    "--settings",
+                    str(local_cfg),
+                    "watch-promote",
+                    "--author-key",
+                    "zhihu:xinan_01",
+                    "--topic",
+                    "frontier",
+                    "--tier",
+                    "long_term",
+                    "--date",
+                    "2026-12-25",
+                ]
+            ),
+            0,
+        )
+        with IntelStore(self.db_path) as store:
+            rec = store.get_watch("zhihu:xinan_01", "frontier")
+            assert rec is not None
+            self.assertEqual(rec.tier, "long_term")
+            summary = store.get_author_summary("zhihu:xinan_01")
+            self.assertEqual(summary["local_post_count"], 1)
+            self.assertEqual(summary["relevant_non_ad_count"], 1)
+            self.assertEqual(len(summary["watch_records"]), 1)
 
 
 if __name__ == "__main__":

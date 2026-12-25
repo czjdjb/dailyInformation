@@ -1,4 +1,4 @@
-"""个人情报系统阶段 1 命令行入口（纯本地确定性运行，0 大模型消耗）。"""
+"""个人情报系统命令行入口：采集、报告同步、溯源回查、作者 90 天观察池管理与健康体检。"""
 
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ from .adapters.base import SourceAdapter
 from .adapters.fixture_adapter import FixtureAdapter
 from .adapters.rss_adapter import RssOpmlAdapter
 from .adapters.social_mcp_adapter import SocialMcpAdapter, StdioSocialMcpClient
+from .adapters.v2ex_adapter import V2exPublicAdapter
 from .config_loader import PROJECT_ROOT, get_memory_thresholds, load_settings
 from .exporter import sync_report_directory
-from .lifecycle import apply_watch_evaluation
+from .lifecycle import apply_watch_evaluation, enroll_watch, reactivate_watch
 from .pipeline import SHANGHAI_TZ, run_collection
 from .safety import configure_d_drive_runtime, evaluate_memory_guard, get_memory_status
 from .store import IntelStore
@@ -38,8 +39,27 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
             adapters.append(
                 RssOpmlAdapter(
                     opml_path=rss_cfg.get("opml_path"),
-                    timeout_seconds=int(rss_cfg.get("timeout_seconds", 15)),
-                    max_items_per_feed=int(rss_cfg.get("max_items_per_feed", 30)),
+                    timeout_seconds=int(rss_cfg.get("timeout_seconds", 12)),
+                    max_items_per_feed=int(rss_cfg.get("max_items_per_feed", 20)),
+                    max_workers=int(rss_cfg.get("max_workers", 4)),
+                    lookback_hours_override=(
+                        int(rss_cfg["lookback_hours"])
+                        if rss_cfg.get("lookback_hours") is not None
+                        else None
+                    ),
+                )
+            )
+        v2ex_cfg = settings.get("v2ex", {})
+        if v2ex_cfg.get("enabled", False):
+            adapters.append(
+                V2exPublicAdapter(
+                    nodes=list(v2ex_cfg.get("nodes", ["jobs", "programmer"])),
+                    timeout_seconds=int(v2ex_cfg.get("timeout_seconds", 10)),
+                    lookback_hours_override=(
+                        int(v2ex_cfg["lookback_hours"])
+                        if v2ex_cfg.get("lookback_hours") is not None
+                        else 72
+                    ),
                 )
             )
         social_cfg = settings.get("social_mcp", {})
@@ -56,7 +76,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                     feed_limit=int(social_cfg.get("feed_limit", 30)),
                     feed_scrolls=int(social_cfg.get("feed_scrolls", 3)),
                     search_enabled=bool(social_cfg.get("search_enabled", True)),
-                    expected_version=str(social_cfg.get("expected_version", "1.7.2")),
+                    expected_version=str(social_cfg.get("expected_version", "1.7.3")),
                     search_limit=int(social_cfg.get("search_limit", 10)),
                     read_top_n=int(social_cfg.get("read_top_n", 5)),
                 )
@@ -66,7 +86,9 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
     effective_db_path = args.db_path
     if args.mode == "offline":
         if effective_output_root is None:
-            effective_output_root = settings.get("offline_output_root") or str(Path(settings["runtime_dir"]) / "test_output")
+            effective_output_root = settings.get("offline_output_root") or str(
+                Path(settings["runtime_dir"]) / "test_output"
+            )
         if effective_db_path is None:
             effective_db_path = str(Path(effective_output_root) / "offline.db")
 
@@ -107,6 +129,83 @@ def _cmd_trace(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                 report_date=args.date,
             )
             _print_json(res)
+    return 0
+
+
+def _cmd_watch_add(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    today = args.date or dt.datetime.now(SHANGHAI_TZ).date().isoformat()
+    with IntelStore(db_path) as store:
+        rec = enroll_watch(
+            store,
+            platform=args.platform,
+            author_id=args.author_id,
+            author_name=args.author_name or "",
+            author_url=args.author_url or "",
+            topic_id=args.topic,
+            tier=args.tier,
+            enrolled_date=today,
+            notes=args.notes or "",
+        )
+    _print_json({"action": "enrolled_local_only", "record": rec.__dict__})
+    return 0
+
+
+def _cmd_watch_list(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    with IntelStore(db_path) as store:
+        recs = store.list_watches(status=args.status, topic_id=args.topic)
+    _print_json({"count": len(recs), "watches": [r.__dict__ for r in recs]})
+    return 0
+
+
+def _cmd_watch_promote(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    today = args.date or dt.datetime.now(SHANGHAI_TZ).date().isoformat()
+    with IntelStore(db_path) as store:
+        rec = reactivate_watch(
+            store,
+            author_key=args.author_key,
+            topic_id=args.topic,
+            reactivated_date=today,
+            new_tier=args.tier,
+        )
+    _print_json({"action": "updated_local_only", "record": rec.__dict__})
+    return 0
+
+
+def _cmd_watch_mute(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    today = args.date or dt.datetime.now(SHANGHAI_TZ).date().isoformat()
+    plat, _, aid = args.author_key.partition(":")
+    if not plat or not aid:
+        raise ValueError("author-key 格式需为 platform:author_id")
+    with IntelStore(db_path) as store:
+        rec = enroll_watch(
+            store,
+            platform=plat,
+            author_id=aid,
+            author_name=args.author_name or "",
+            author_url="",
+            topic_id=args.topic,
+            tier="muted",
+            enrolled_date=today,
+            notes=args.notes or "本地屏蔽",
+        )
+    _print_json({"action": "muted_local_only", "record": rec.__dict__})
+    return 0
+
+
+def _cmd_author_review(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    with IntelStore(db_path) as store:
+        summary = store.get_author_summary(args.author_key)
+    _print_json(summary)
     return 0
 
 
@@ -179,13 +278,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--only", choices=["all", "public", "social"], default="all")
 
     p_sync = sub.add_parser("sync-report", help="只读同步 生成报告 目录映射至 SQLite")
-    p_sync.add_argument("--report-dir", required=True, help="例如 runtime/test_output/生成报告/2026-12-25")
+    p_sync.add_argument("--report-dir", required=True, help="例如 D:\\dailyInformation\\每日报告\\生成报告\\2026-12-25")
 
     p_trace = sub.add_parser("trace", help="按日报编号或 source_key 溯源原帖")
     p_trace.add_argument("--source-key", help="直接按 platform:post_id 查询")
     p_trace.add_argument("--report-id", help="报告编号，如 PI-20261225-01")
     p_trace.add_argument("--date", help="报告日期 YYYY-MM-DD")
-    p_trace.add_argument("--item-id", help="日报条目编号，如 7")
+    p_trace.add_argument("--item-id", help="日报条目编号，如 6")
+
+    p_wadd = sub.add_parser("watch-add", help="将作者加入本地长期池或 90 天观察池（仅本地，不外站关注）")
+    p_wadd.add_argument("--platform", required=True)
+    p_wadd.add_argument("--author-id", required=True)
+    p_wadd.add_argument("--author-name", default="")
+    p_wadd.add_argument("--author-url", default="")
+    p_wadd.add_argument("--topic", required=True, help="如 career 或 frontier")
+    p_wadd.add_argument("--tier", choices=["long_term", "temp_watch"], default="temp_watch")
+    p_wadd.add_argument("--date", help="纳入日期 YYYY-MM-DD")
+    p_wadd.add_argument("--notes", default="")
+
+    p_wlist = sub.add_parser("watch-list", help="列出本地作者追踪池")
+    p_wlist.add_argument("--status", choices=["active", "needs_review", "paused", "expired", "muted"])
+    p_wlist.add_argument("--topic")
+
+    p_wpro = sub.add_parser("watch-promote", help="升级或再激活本地作者追踪")
+    p_wpro.add_argument("--author-key", required=True, help="platform:author_id")
+    p_wpro.add_argument("--topic", required=True)
+    p_wpro.add_argument("--tier", choices=["long_term", "temp_watch"], default="long_term")
+    p_wpro.add_argument("--date")
+
+    p_wmute = sub.add_parser("watch-mute", help="本地屏蔽推广号或低质作者")
+    p_wmute.add_argument("--author-key", required=True, help="platform:author_id")
+    p_wmute.add_argument("--topic", default="career")
+    p_wmute.add_argument("--author-name", default="")
+    p_wmute.add_argument("--date")
+    p_wmute.add_argument("--notes", default="")
+
+    p_arev = sub.add_parser("author-review", help="伯乐式作者本地画像与追踪建议")
+    p_arev.add_argument("--author-key", required=True, help="platform:author_id")
 
     p_watch = sub.add_parser("watch-eval", help="评估作者 90 天临时观察池")
     p_watch.add_argument("--date", help="评估日期 YYYY-MM-DD")
@@ -211,6 +340,11 @@ def main(argv: list[str] | None = None) -> int:
         "collect": _cmd_collect,
         "sync-report": _cmd_sync_report,
         "trace": _cmd_trace,
+        "watch-add": _cmd_watch_add,
+        "watch-list": _cmd_watch_list,
+        "watch-promote": _cmd_watch_promote,
+        "watch-mute": _cmd_watch_mute,
+        "author-review": _cmd_author_review,
         "watch-eval": _cmd_watch_eval,
         "health": _cmd_health,
         "check-env": _cmd_check_env,

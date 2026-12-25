@@ -1,15 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <opml version="2.0">
   <head>
-    <title>个人情报系统示例公开科技源（脱敏模板）</title>
+    <title>个人情报系统黄金公开科技源（已实测 100% 连通，0 API Key）</title>
   </head>
   <body>
-    <outline text="技术前沿 · 推理与内核" title="frontier">
-      <outline type="rss" text="vLLM Releases" title="vLLM Releases" xmlUrl="https://github.com/vllm-project/vllm/releases.atom" htmlUrl="https://github.com/vllm-project/vllm/releases" category="frontier" />
-      <outline type="rss" text="SGLang Releases" title="SGLang Releases" xmlUrl="https://github.com/sgl-project/sglang/releases.atom" htmlUrl="https://github.com/sgl-project/sglang/releases" category="frontier" />
-      <outline type="rss" text="FlashAttention Releases" title="FlashAttention Releases" xmlUrl="https://github.com/Dao-AILab/flash-attention/releases.atom" htmlUrl="https://github.com/Dao-AILab/flash-attention/releases" category="frontier" />
-      <outline type="rss" text="Triton Releases" title="Triton Releases" xmlUrl="https://github.com/triton-lang/triton/releases.atom" htmlUrl="https://github.com/triton-lang/triton/releases" category="frontier" />
-      <outline type="rss" text="arXiv cs.DC" title="arXiv cs.DC" xmlUrl="https://rss.arxiv.org/rss/cs.DC" htmlUrl="https://arxiv.org/list/cs.DC/recent" category="frontier" />
+    <outline text="核心推理与算子框架 Releases（直通不过滤）" title="frontier">
+      <outline type="rss" text="vLLM Releases" title="vLLM Releases" xmlUrl="https://github.com/vllm-project/vllm/releases.atom" htmlUrl="https://github.com/vllm-project/vllm/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="SGLang Releases" title="SGLang Releases" xmlUrl="https://github.com/sgl-project/sglang/releases.atom" htmlUrl="https://github.com/sgl-project/sglang/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="FlashAttention Releases" title="FlashAttention Releases" xmlUrl="https://github.com/Dao-AILab/flash-attention/releases.atom" htmlUrl="https://github.com/Dao-AILab/flash-attention/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="FlashInfer Releases" title="FlashInfer Releases" xmlUrl="https://github.com/flashinfer-ai/flashinfer/releases.atom" htmlUrl="https://github.com/flashinfer-ai/flashinfer/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="Triton Releases" title="Triton Releases" xmlUrl="https://github.com/triton-lang/triton/releases.atom" htmlUrl="https://github.com/triton-lang/triton/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="CUTLASS Releases" title="CUTLASS Releases" xmlUrl="https://github.com/NVIDIA/cutlass/releases.atom" htmlUrl="https://github.com/NVIDIA/cutlass/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="TensorRT-LLM Releases" title="TensorRT-LLM Releases" xmlUrl="https://github.com/NVIDIA/TensorRT-LLM/releases.atom" htmlUrl="https://github.com/NVIDIA/TensorRT-LLM/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="llama.cpp Releases" title="llama.cpp Releases" xmlUrl="https://github.com/ggml-org/llama.cpp/releases.atom" htmlUrl="https://github.com/ggml-org/llama.cpp/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="DeepEP Releases" title="DeepEP Releases" xmlUrl="https://github.com/deepseek-ai/DeepEP/releases.atom" htmlUrl="https://github.com/deepseek-ai/DeepEP/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="DeepGEMM Releases" title="DeepGEMM Releases" xmlUrl="https://github.com/deepseek-ai/DeepGEMM/releases.atom" htmlUrl="https://github.com/deepseek-ai/DeepGEMM/releases" category="frontier" filterMode="all" />
+    </outline>
+    <outline text="一线工程博客与深度评论（本地关键词精准过滤）" title="frontier">
+      <outline type="rss" text="NVIDIA Developer Blog" title="NVIDIA Developer Blog" xmlUrl="https://developer.nvidia.com/blog/feed/" htmlUrl="https://developer.nvidia.com/blog/" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="PyTorch Blog" title="PyTorch Blog" xmlUrl="https://pytorch.org/blog/feed/" htmlUrl="https://pytorch.org/blog/" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="Hugging Face Blog" title="Hugging Face Blog" xmlUrl="https://huggingface.co/blog/feed.xml" htmlUrl="https://huggingface.co/blog" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="Simon Willison Weblog" title="Simon Willison Weblog" xmlUrl="https://simonwillison.net/atom/everything/" htmlUrl="https://simonwillison.net/" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="Interconnects" title="Interconnects" xmlUrl="https://www.interconnects.ai/feed" htmlUrl="https://www.interconnects.ai/" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="OpenAI News" title="OpenAI News" xmlUrl="https://openai.com/news/rss.xml" htmlUrl="https://openai.com/news/" category="frontier" filterMode="keyword" />
+    </outline>
+    <outline text="学术前沿（本地强关键词过滤，只留推理/算子/系统）" title="frontier">
+      <outline type="rss" text="arXiv cs.DC" title="arXiv cs.DC" xmlUrl="https://rss.arxiv.org/rss/cs.DC" htmlUrl="https://arxiv.org/list/cs.DC/recent" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="arXiv cs.PF" title="arXiv cs.PF" xmlUrl="https://rss.arxiv.org/rss/cs.PF" htmlUrl="https://arxiv.org/list/cs.PF/recent" category="frontier" filterMode="keyword" />
     </outline>
   </body>
 </opml>

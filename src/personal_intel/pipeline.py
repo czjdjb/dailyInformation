@@ -158,9 +158,11 @@ def run_collection(
                 for sres in batch_res:
                     new_cnt = 0
                     dedup_cnt = 0
-                    resurface_gap = int(settings.get("novelty", {}).get("resurface_gap_days", 30))
+                    novelty_cfg = settings.get("novelty", {})
+                    resurface_gap = int(novelty_cfg.get("resurface_gap_days", 30))
+                    topics_path = novelty_cfg.get("topics_path")
                     for raw_item in sres.items:
-                        screened = screen_item(raw_item, effective_profile)
+                        screened = screen_item(raw_item, effective_profile, topics_path=topics_path)
                         store.evaluate_and_update_novelty(
                             screened,
                             run_date=eff_date,
