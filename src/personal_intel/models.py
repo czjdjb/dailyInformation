@@ -36,6 +36,11 @@ class CollectedItem:
     topic_tags: list[str] = field(default_factory=list)
     novelty_status: str = "unknown"  # NEW | RESURFACED | ONGOING | unknown
     novelty_detail: str = ""
+    rank_score: float = 0.0
+    cluster_id: str = ""
+    corroboration_count: int = 1
+    cluster_role: str = "primary"  # primary | secondary
+    score_reasons: list[str] = field(default_factory=list)
     is_original: bool = True
     is_relevant: bool = True
     is_repost: bool = False

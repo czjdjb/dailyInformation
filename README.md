@@ -1,12 +1,12 @@
 个人情报采集核心
 
-本项目是个人情报系统的本地采集、去重、话题记忆、溯源与作者观察期管理核心。采集端负责低成本抓取公开科技源、V2EX、小红书与知乎（含首页推荐流与评论预览），并将标准化原始汇总落盘；报告端负责生成清爽高密度的每日情报报告，两端通过本地文件夹契约彻底解耦。
+本项目是个人情报系统的本地采集、多源去重聚簇、反馈学习排序、话题记忆、溯源与作者观察期管理核心。采集端负责低成本抓取公开科技源、Hacker News、Google News、GitHub Trending、中文科技热点 RSS、V2EX、B 站公开只读、小红书与知乎，并将标准化原始汇总落盘；报告端负责生成清爽高密度的每日情报报告，两端通过本地文件夹契约彻底解耦。
 
 统一目录架构
 
 整个系统在 D 盘统一归口在 D:\dailyInformation 下，分为两大独立目录：
 
-代码与组件目录为 D:\dailyInformation\code，本 Git 仓库即初始化在此目录，存放源码、脱敏配置模板、18 个实测连通的黄金公开科技源 OPML、可配置话题词典、13 组自动化验收测试、阶段 3 定时预置脚本包与文档。运行态数据（本地配置、SQLite 数据库、日志、临时目录、离线测试输出）统一放在 runtime 目录内，已由 .gitignore 强制屏蔽，不会进入 Git 仓库。
+代码与组件目录为 D:\dailyInformation\code，本 Git 仓库即初始化在此目录，存放源码、脱敏配置模板、22 个实测连通公开科技与中文行业热点 OPML、可配置话题词典、17 组自动化验收测试、阶段 3 定时预置脚本包与文档。运行态数据（本地配置、SQLite 数据库、日志、临时目录、离线测试输出）统一放在 runtime 目录内，已由 .gitignore 强制屏蔽，不会进入 Git 仓库。
 
 每日报告目录为 D:\dailyInformation\每日报告，完全位于 Git 仓库之外，根目录仅保留 汇总信息 与 生成报告 两个按日期分目录的文件夹。离线测试默认隔离写入 code\runtime\test_output 与独立测试库，绝不污染正式日报目录。
 
@@ -18,22 +18,29 @@
 
 零 C 盘写入：启动即接管本进程 TMP、TEMP、SQLITE_TMPDIR 至 runtime\tmp 并禁用字节码缓存，所有写盘操作均经过 C 盘路径拦截校验。
 
-三级内存安全阀：通过 Windows 原生 API 检测实时物理内存占用与可用量，高压时自动跳过重内存的 Chrome 双站读取仅运行轻量公开源，极危时主动退让退出。进程默认低优先级运行，落盘采用临时文件加原子替换。
+三级内存安全阀：通过 Windows 原生 API 检测实时物理内存占用与可用量，高压时自动跳过重内存的 Chrome 双站读取仅运行轻量公开源，极危时主动退让退出。进程默认低优先级运行，落盘采用临时文件加原子替换。全套系统零 Docker、零常驻后台守护进程。
 
-双轮发现与记忆对比：小红书与知乎支持 1.7.3 首页推荐流刷流漏斗初筛加轻量搜索补盲，只对高相关精选读正文与评论预览；公开科技源覆盖 18 个实测连通的框架 Releases、一线工程博客与关键词过滤 arXiv，外加 V2EX 公开只读源；SQLite 话题记忆库自动识别首次发现与沉寂超过 30 天的久违重提。
+多源采集与协议扩展：除双站 1.7.3（小红书与知乎发现流漏斗、搜索补盲及评论预览）外，纯 Python 并发支持 22 个公开 RSS/Atom 源（含 10 个核心框架 Releases、6 个一线工程博客、2 个 arXiv 与 4 个中文科技热点源）、Hacker News Algolia、Google News 中英检索、GitHub Trending、V2EX 与 B 站免登录公开榜单/分区最新接口；OPML 原生支持 rsshub:// 前缀按需展开，Reddit 适配器已内置且因当前代理出口 403/429 默认关闭。
+
+跨源聚簇排序与反馈学习：内置纯 Python 综合排序器，整合时效指数衰减、跨源多平台交叉印证聚簇、TrendRadar 式跨天已见降权、话题记忆新旧对比（首次发现与沉寂超 30 天久违重提）以及 NewsBlur 式本地 SQLite 反馈权重学习。用户对日报条目点踩或点赞仅更新本地 SQLite 权重表，绝不修改永久 profile.json，且国内独立面经样本严格避免误合并。
 
 常用命令
 
-运行全部 13 组离线验收测试：
+运行全部 17 组离线验收测试：
 D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m unittest discover -s tests -v
 
-仅运行公开科技源与 V2EX（0 浏览器、极低内存）：
+仅运行全部公开只读源（0 浏览器、极低内存）：
 D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli collect --mode live --only public
 
-全源采集（公开科技源、V2EX 与双站 1.7.3）：
+全源采集（全部公开源与双站 1.7.3）：
 D:\chatgpt\local-tools\runtime\pythonw.exe -B run_silent.pyw collect --mode live --only all
 
-作者回溯与 90 天观察池管理（全部仅操作本地 SQLite，绝不外站关注）：
+NewsBlur 式个人反馈调权（仅写本地 SQLite，不改 profile.json）：
+D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli feedback --sentiment like --date 2026-12-25 --item-id 3 --reason 干货多看
+D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli feedback-list
+D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli feedback-reset
+
+作者回溯、90 天观察池与信源健康体检（全部仅操作本地 SQLite）：
 D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli author-review --author-key zhihu:xinan_01
 D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli watch-add --platform zhihu --author-id xinan_01 --topic frontier --tier temp_watch
 D:\chatgpt\local-tools\runtime\python-env\Scripts\python.exe -B -m personal_intel.cli watch-list

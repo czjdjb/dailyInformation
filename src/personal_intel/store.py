@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS posts (
     topic_tags_json TEXT NOT NULL DEFAULT '[]',
     novelty_status TEXT NOT NULL DEFAULT 'unknown',
     novelty_detail TEXT NOT NULL DEFAULT '',
+    rank_score REAL NOT NULL DEFAULT 0.0,
+    cluster_id TEXT NOT NULL DEFAULT '',
+    corroboration_count INTEGER NOT NULL DEFAULT 1,
+    cluster_role TEXT NOT NULL DEFAULT 'primary',
+    score_reasons_json TEXT NOT NULL DEFAULT '[]',
     is_original INTEGER NOT NULL DEFAULT 1,
     is_relevant INTEGER NOT NULL DEFAULT 1,
     is_repost INTEGER NOT NULL DEFAULT 0,
@@ -138,6 +143,29 @@ CREATE TABLE IF NOT EXISTS report_index (
     PRIMARY KEY(report_id, item_id)
 );
 
+CREATE TABLE IF NOT EXISTS feedback_weights (
+    target_type TEXT NOT NULL,
+    target_value TEXT NOT NULL,
+    weight REAL NOT NULL DEFAULT 0.0,
+    positive_count INTEGER NOT NULL DEFAULT 0,
+    negative_count INTEGER NOT NULL DEFAULT 0,
+    last_reason TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(target_type, target_value)
+);
+
+CREATE TABLE IF NOT EXISTS feedback_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id TEXT NOT NULL DEFAULT '',
+    report_date TEXT NOT NULL DEFAULT '',
+    item_id TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL DEFAULT '',
+    sentiment TEXT NOT NULL,
+    delta REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_batch_items_date ON batch_items(run_date);
 CREATE INDEX IF NOT EXISTS idx_source_runs_source ON source_runs(source_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_report_index_date ON report_index(report_date, item_id);
@@ -149,6 +177,11 @@ _POST_MIGRATION_COLUMNS: list[tuple[str, str]] = [
     ("topic_tags_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("novelty_status", "TEXT NOT NULL DEFAULT 'unknown'"),
     ("novelty_detail", "TEXT NOT NULL DEFAULT ''"),
+    ("rank_score", "REAL NOT NULL DEFAULT 0.0"),
+    ("cluster_id", "TEXT NOT NULL DEFAULT ''"),
+    ("corroboration_count", "INTEGER NOT NULL DEFAULT 1"),
+    ("cluster_role", "TEXT NOT NULL DEFAULT 'primary'"),
+    ("score_reasons_json", "TEXT NOT NULL DEFAULT '[]'"),
 ]
 
 
@@ -366,6 +399,7 @@ class IntelStore:
                     captured_at, first_seen_at, last_seen_at, text, summary, truncated,
                     comment_status_json, comments_preview_json, ad_signals_json, review_status,
                     evidence_type, discovery_mode, topic_tags_json, novelty_status, novelty_detail,
+                    rank_score, cluster_id, corroboration_count, cluster_role, score_reasons_json,
                     is_original, is_relevant, is_repost, is_lifestyle, source_id, notes
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
@@ -373,6 +407,7 @@ class IntelStore:
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?
                 )
@@ -408,6 +443,11 @@ class IntelStore:
                     json.dumps(item.topic_tags, ensure_ascii=False),
                     item.novelty_status,
                     item.novelty_detail,
+                    float(item.rank_score),
+                    item.cluster_id,
+                    int(item.corroboration_count),
+                    item.cluster_role,
+                    json.dumps(item.score_reasons, ensure_ascii=False),
                     int(item.is_original),
                     int(item.is_relevant),
                     int(item.is_repost),
@@ -561,11 +601,201 @@ class IntelStore:
             FROM posts p
             INNER JOIN batch_items bi ON bi.source_key = p.source_key
             WHERE bi.run_date = ?
-            ORDER BY p.lane ASC, p.first_seen_at ASC, p.source_key ASC
+            ORDER BY p.lane ASC, p.rank_score DESC, p.first_seen_at ASC, p.source_key ASC
             """,
             (run_date,),
         ).fetchall()
         return [self._row_to_item(r) for r in rows]
+
+    def update_post_rankings(self, items: list[CollectedItem]) -> None:
+        """批量回写排序分、聚簇 ID、跨源印证次数与加分明细。"""
+        for it in items:
+            self._conn.execute(
+                """
+                UPDATE posts
+                SET rank_score = ?, cluster_id = ?, corroboration_count = ?,
+                    cluster_role = ?, score_reasons_json = ?
+                WHERE source_key = ?
+                """,
+                (
+                    float(it.rank_score),
+                    it.cluster_id,
+                    int(it.corroboration_count),
+                    it.cluster_role,
+                    json.dumps(it.score_reasons, ensure_ascii=False),
+                    it.source_key,
+                ),
+            )
+        self._conn.commit()
+
+    def get_watched_author_tiers(self) -> dict[str, str]:
+        """返回本地作者池中的活跃/屏蔽层级，供排序模块加权或降权。"""
+        rows = self._conn.execute(
+            """
+            SELECT author_key, tier, status
+            FROM author_topic_watch
+            WHERE status IN ('active', 'muted')
+            """
+        ).fetchall()
+        priority = {"muted": 3, "long_term": 2, "temp_watch": 1}
+        tiers: dict[str, str] = {}
+        for r in rows:
+            ak = r["author_key"]
+            tier = "muted" if r["status"] == "muted" else r["tier"]
+            if ak not in tiers or priority.get(tier, 0) > priority.get(tiers[ak], 0):
+                tiers[ak] = tier
+        return tiers
+
+    def adjust_feedback_weight(
+        self,
+        *,
+        target_type: str,
+        target_value: str,
+        delta: float,
+        reason: str = "",
+        updated_at: str | None = None,
+    ) -> dict[str, Any]:
+        """调整单个维度的本地反馈权重（严格钳位在 [-5.0, +5.0]，绝不修改 profile.json）。"""
+        ttype = target_type.strip().lower()
+        tval = target_value.strip()
+        if ttype not in ("author", "topic", "platform", "keyword") or not tval:
+            raise ValueError(f"无效反馈维度: {target_type}={target_value}")
+        now_iso = updated_at or dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+        row = self._conn.execute(
+            "SELECT * FROM feedback_weights WHERE target_type = ? AND target_value = ?",
+            (ttype, tval),
+        ).fetchone()
+        old_w = float(row["weight"]) if row else 0.0
+        pos = int(row["positive_count"]) if row else 0
+        neg = int(row["negative_count"]) if row else 0
+        new_w = round(max(-5.0, min(5.0, old_w + float(delta))), 3)
+        if delta > 0:
+            pos += 1
+        elif delta < 0:
+            neg += 1
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO feedback_weights (
+                target_type, target_value, weight, positive_count, negative_count, last_reason, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (ttype, tval, new_w, pos, neg, reason, now_iso),
+        )
+        self._conn.commit()
+        return {
+            "target_type": ttype,
+            "target_value": tval,
+            "previous_weight": old_w,
+            "new_weight": new_w,
+            "positive_count": pos,
+            "negative_count": neg,
+        }
+
+    def record_feedback_event(
+        self,
+        *,
+        sentiment: str,
+        delta: float,
+        report_id: str = "",
+        report_date: str = "",
+        item_id: str = "",
+        source_key: str = "",
+        reason: str = "",
+        created_at: str | None = None,
+    ) -> None:
+        now_iso = created_at or dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).isoformat(timespec="seconds")
+        self._conn.execute(
+            """
+            INSERT INTO feedback_events (
+                report_id, report_date, item_id, source_key, sentiment, delta, reason, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (report_id, report_date, item_id, source_key, sentiment, float(delta), reason, now_iso),
+        )
+        self._conn.commit()
+
+    def apply_item_feedback(
+        self,
+        *,
+        item: CollectedItem,
+        sentiment: str,
+        report_id: str = "",
+        report_date: str = "",
+        item_id: str = "",
+        reason: str = "",
+        updated_at: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """对单条信息应用 NewsBlur 式多维反馈（作者/话题/平台），仅写本地 SQLite。"""
+        if sentiment not in ("like", "dislike"):
+            raise ValueError("sentiment 仅支持 like 或 dislike")
+        is_like = sentiment == "like"
+        author_delta = 1.0 if is_like else -1.2
+        topic_delta = 0.6 if is_like else -0.5
+        platform_delta = 0.25 if is_like else -0.2
+        changes: list[dict[str, Any]] = []
+        if item.author_key:
+            changes.append(
+                self.adjust_feedback_weight(
+                    target_type="author",
+                    target_value=item.author_key,
+                    delta=author_delta,
+                    reason=reason or f"{sentiment}:{item.source_key}",
+                    updated_at=updated_at,
+                )
+            )
+        for tag in item.topic_tags:
+            changes.append(
+                self.adjust_feedback_weight(
+                    target_type="topic",
+                    target_value=tag,
+                    delta=topic_delta,
+                    reason=reason or f"{sentiment}:{item.source_key}",
+                    updated_at=updated_at,
+                )
+            )
+        if item.platform:
+            changes.append(
+                self.adjust_feedback_weight(
+                    target_type="platform",
+                    target_value=item.platform,
+                    delta=platform_delta,
+                    reason=reason or f"{sentiment}:{item.source_key}",
+                    updated_at=updated_at,
+                )
+            )
+        self.record_feedback_event(
+            sentiment=sentiment,
+            delta=1.0 if is_like else -1.0,
+            report_id=report_id,
+            report_date=report_date,
+            item_id=item_id,
+            source_key=item.source_key,
+            reason=reason,
+            created_at=updated_at,
+        )
+        return changes
+
+    def get_feedback_weights(self) -> dict[tuple[str, str], float]:
+        rows = self._conn.execute("SELECT target_type, target_value, weight FROM feedback_weights").fetchall()
+        return {(r["target_type"], r["target_value"]): float(r["weight"]) for r in rows}
+
+    def list_feedback_weights(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT target_type, target_value, weight, positive_count, negative_count, last_reason, updated_at
+            FROM feedback_weights
+            ORDER BY ABS(weight) DESC, target_type ASC, target_value ASC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def reset_feedback_weights(self, target_type: str | None = None) -> int:
+        if target_type:
+            cur = self._conn.execute("DELETE FROM feedback_weights WHERE target_type = ?", (target_type,))
+        else:
+            cur = self._conn.execute("DELETE FROM feedback_weights")
+        self._conn.commit()
+        return int(cur.rowcount)
 
     def count_posts(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS cnt FROM posts").fetchone()
@@ -821,6 +1051,11 @@ class IntelStore:
             topic_tags=json.loads(row["topic_tags_json"]),
             novelty_status=row["novelty_status"],
             novelty_detail=row["novelty_detail"],
+            rank_score=float(row["rank_score"]) if "rank_score" in row.keys() else 0.0,
+            cluster_id=row["cluster_id"] if "cluster_id" in row.keys() else "",
+            corroboration_count=int(row["corroboration_count"]) if "corroboration_count" in row.keys() else 1,
+            cluster_role=row["cluster_role"] if "cluster_role" in row.keys() else "primary",
+            score_reasons=json.loads(row["score_reasons_json"]) if "score_reasons_json" in row.keys() else [],
             is_original=bool(row["is_original"]),
             is_relevant=bool(row["is_relevant"]),
             is_repost=bool(row["is_repost"]),

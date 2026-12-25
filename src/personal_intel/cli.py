@@ -10,9 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from .adapters.base import SourceAdapter
+from .adapters.bilibili_adapter import BilibiliPublicAdapter
 from .adapters.fixture_adapter import FixtureAdapter
+from .adapters.google_news_adapter import GoogleNewsRssAdapter
+from .adapters.hn_adapter import HackerNewsAdapter
+from .adapters.reddit_adapter import RedditPublicAdapter
 from .adapters.rss_adapter import RssOpmlAdapter
 from .adapters.social_mcp_adapter import SocialMcpAdapter, StdioSocialMcpClient
+from .adapters.trend_adapter import GitHubTrendingAdapter
 from .adapters.v2ex_adapter import V2exPublicAdapter
 from .config_loader import PROJECT_ROOT, get_memory_thresholds, load_settings
 from .exporter import sync_report_directory
@@ -35,6 +40,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
         adapters.append(FixtureAdapter(fixture_path, source_kind="social"))
     else:
         rss_cfg = settings.get("rss", {})
+        rsshub_base_url = str(rss_cfg.get("rsshub_base_url") or "").strip()
         if rss_cfg.get("enabled", True):
             adapters.append(
                 RssOpmlAdapter(
@@ -47,6 +53,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                         if rss_cfg.get("lookback_hours") is not None
                         else None
                     ),
+                    rsshub_base_url=rsshub_base_url,
                 )
             )
         v2ex_cfg = settings.get("v2ex", {})
@@ -60,6 +67,71 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                         if v2ex_cfg.get("lookback_hours") is not None
                         else 72
                     ),
+                )
+            )
+        hn_cfg = settings.get("hackernews", {})
+        if hn_cfg.get("enabled", False):
+            adapters.append(
+                HackerNewsAdapter(
+                    queries=hn_cfg.get("queries"),
+                    timeout_seconds=int(hn_cfg.get("timeout_seconds", 12)),
+                    lookback_hours_override=(
+                        int(hn_cfg["lookback_hours"])
+                        if hn_cfg.get("lookback_hours") is not None
+                        else 72
+                    ),
+                    hits_per_query=int(hn_cfg.get("hits_per_query", 15)),
+                    min_points=int(hn_cfg.get("min_points", 3)),
+                )
+            )
+        gnews_cfg = settings.get("google_news", {})
+        if gnews_cfg.get("enabled", False):
+            adapters.append(
+                GoogleNewsRssAdapter(
+                    queries=gnews_cfg.get("queries"),
+                    timeout_seconds=int(gnews_cfg.get("timeout_seconds", 12)),
+                    lookback_hours_override=(
+                        int(gnews_cfg["lookback_hours"])
+                        if gnews_cfg.get("lookback_hours") is not None
+                        else 72
+                    ),
+                    max_items_per_query=int(gnews_cfg.get("max_items_per_query", 12)),
+                )
+            )
+        trend_cfg = settings.get("github_trending", {})
+        if trend_cfg.get("enabled", False):
+            adapters.append(
+                GitHubTrendingAdapter(
+                    targets=trend_cfg.get("targets"),
+                    timeout_seconds=int(trend_cfg.get("timeout_seconds", 12)),
+                )
+            )
+        bili_cfg = settings.get("bilibili", {})
+        if bili_cfg.get("enabled", False):
+            adapters.append(
+                BilibiliPublicAdapter(
+                    endpoints=bili_cfg.get("endpoints"),
+                    timeout_seconds=int(bili_cfg.get("timeout_seconds", 10)),
+                    lookback_hours_override=(
+                        int(bili_cfg["lookback_hours"])
+                        if bili_cfg.get("lookback_hours") is not None
+                        else 72
+                    ),
+                )
+            )
+        reddit_cfg = settings.get("reddit", {})
+        if reddit_cfg.get("enabled", False):
+            adapters.append(
+                RedditPublicAdapter(
+                    subreddits=reddit_cfg.get("subreddits"),
+                    timeout_seconds=int(reddit_cfg.get("timeout_seconds", 10)),
+                    lookback_hours_override=(
+                        int(reddit_cfg["lookback_hours"])
+                        if reddit_cfg.get("lookback_hours") is not None
+                        else 72
+                    ),
+                    min_score=int(reddit_cfg.get("min_score", 10)),
+                    rsshub_base_url=str(reddit_cfg.get("rsshub_base_url") or rsshub_base_url),
                 )
             )
         social_cfg = settings.get("social_mcp", {})
@@ -231,6 +303,103 @@ def _cmd_watch_eval(args: argparse.Namespace, settings: dict[str, Any]) -> int:
     return 0
 
 
+def _cmd_feedback(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    with IntelStore(db_path) as store:
+        if args.target_type and args.target_value:
+            delta = args.delta if args.delta is not None else (1.0 if args.sentiment == "like" else -1.0)
+            change = store.adjust_feedback_weight(
+                target_type=args.target_type,
+                target_value=args.target_value,
+                delta=delta,
+                reason=args.reason or f"manual:{args.sentiment}",
+            )
+            store.record_feedback_event(
+                sentiment=args.sentiment,
+                delta=delta,
+                reason=args.reason or f"manual:{args.target_type}:{args.target_value}",
+            )
+            _print_json(
+                {
+                    "status": "ok",
+                    "mode": "direct_dimension",
+                    "profile_json_untouched": True,
+                    "changes": [change],
+                }
+            )
+            return 0
+
+        source_keys: list[str] = []
+        report_id = args.report_id or ""
+        report_date = args.date or ""
+        item_id = args.item_id or ""
+        if args.source_key:
+            source_keys = [args.source_key]
+        elif args.item_id:
+            tr = trace_report_item(
+                store,
+                item_id=args.item_id,
+                report_id=args.report_id,
+                report_date=args.date,
+            )
+            if tr["status"] != "ok":
+                _print_json({"status": tr["status"], "detail": tr})
+                return 1
+            source_keys = list(tr["source_keys"])
+            report_id = str(tr.get("report_id") or report_id)
+            report_date = str(tr.get("report_date") or report_date)
+        else:
+            raise ValueError("请提供 --source-key、--item-id（配合 --date 或 --report-id），或 --target-type + --target-value")
+
+        all_changes: list[dict[str, Any]] = []
+        missing_keys: list[str] = []
+        for sk in source_keys:
+            post = store.get_post(sk)
+            if post is None:
+                missing_keys.append(sk)
+                continue
+            changes = store.apply_item_feedback(
+                item=post,
+                sentiment=args.sentiment,
+                report_id=report_id,
+                report_date=report_date,
+                item_id=item_id,
+                reason=args.reason or "",
+            )
+            all_changes.extend(changes)
+
+    _print_json(
+        {
+            "status": "ok" if all_changes else "not_found",
+            "sentiment": args.sentiment,
+            "source_keys": source_keys,
+            "missing_keys": missing_keys,
+            "profile_json_untouched": True,
+            "changes": all_changes,
+        }
+    )
+    return 0
+
+
+def _cmd_feedback_list(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    with IntelStore(db_path) as store:
+        weights = store.list_feedback_weights()
+    _print_json({"count": len(weights), "weights": weights})
+    return 0
+
+
+def _cmd_feedback_reset(args: argparse.Namespace, settings: dict[str, Any]) -> int:
+    configure_d_drive_runtime(settings["runtime_dir"])
+    db_path = args.db_path or settings["db_path"]
+    with IntelStore(db_path) as store:
+        removed = store.reset_feedback_weights(target_type=args.target_type)
+    _print_json({"status": "ok", "removed": removed, "profile_json_untouched": True})
+    return 0
+
+
 def _cmd_health(args: argparse.Namespace, settings: dict[str, Any]) -> int:
     configure_d_drive_runtime(settings["runtime_dir"])
     db_path = args.db_path or settings["db_path"]
@@ -321,6 +490,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--incomplete-coverage", action="store_true", help="标记当前历史覆盖不完整")
     p_watch.add_argument("--apply", action="store_true", help="写入本地 SQLite（默认仅预览）")
 
+    p_fb = sub.add_parser("feedback", help="记录 NewsBlur 式正/负反馈权重（仅写本地 SQLite，绝不改 profile.json）")
+    p_fb.add_argument("--sentiment", choices=["like", "dislike"], required=True)
+    p_fb.add_argument("--source-key", help="直接对指定 platform:post_id 反馈")
+    p_fb.add_argument("--report-id", help="报告编号，如 PI-20261225-02")
+    p_fb.add_argument("--date", help="报告日期 YYYY-MM-DD")
+    p_fb.add_argument("--item-id", help="日报条目编号，如 3")
+    p_fb.add_argument("--target-type", choices=["author", "topic", "platform", "keyword"], help="直接调权维度")
+    p_fb.add_argument("--target-value", help="直接调权目标值")
+    p_fb.add_argument("--delta", type=float, help="直接调权步长（可选）")
+    p_fb.add_argument("--reason", default="", help="反馈原因备注")
+
+    sub.add_parser("feedback-list", help="查看当前 SQLite 中的个人反馈权重")
+
+    p_fbr = sub.add_parser("feedback-reset", help="清空本地反馈权重（不影响 profile.json）")
+    p_fbr.add_argument("--target-type", choices=["author", "topic", "platform", "keyword"])
+
     sub.add_parser("health", help="输出信源健康度统计（伯乐指标）")
     sub.add_parser("check-env", help="检查 D 盘运行态目录与本机实时内存安全阀")
     return parser
@@ -346,6 +531,9 @@ def main(argv: list[str] | None = None) -> int:
         "watch-mute": _cmd_watch_mute,
         "author-review": _cmd_author_review,
         "watch-eval": _cmd_watch_eval,
+        "feedback": _cmd_feedback,
+        "feedback-list": _cmd_feedback_list,
+        "feedback-reset": _cmd_feedback_reset,
         "health": _cmd_health,
         "check-env": _cmd_check_env,
     }

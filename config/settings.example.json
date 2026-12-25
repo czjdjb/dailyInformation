@@ -12,6 +12,7 @@
   "rss": {
     "enabled": true,
     "opml_path": "D:/dailyInformation/code/config/feeds.example.opml",
+    "rsshub_base_url": "",
     "timeout_seconds": 12,
     "max_items_per_feed": 20,
     "max_workers": 4,
@@ -22,6 +23,44 @@
     "nodes": ["jobs", "programmer"],
     "timeout_seconds": 10,
     "lookback_hours": 72
+  },
+  "hackernews": {
+    "enabled": true,
+    "queries": [
+      "CUDA",
+      "vLLM",
+      "SGLang",
+      "Triton",
+      "GPU kernel",
+      "Agent sandbox"
+    ],
+    "timeout_seconds": 12,
+    "lookback_hours": 72,
+    "hits_per_query": 15,
+    "min_points": 3
+  },
+  "google_news": {
+    "enabled": true,
+    "timeout_seconds": 12,
+    "lookback_hours": 72,
+    "max_items_per_query": 12
+  },
+  "github_trending": {
+    "enabled": true,
+    "timeout_seconds": 12
+  },
+  "bilibili": {
+    "enabled": true,
+    "timeout_seconds": 10,
+    "lookback_hours": 72
+  },
+  "reddit": {
+    "enabled": false,
+    "subreddits": ["LocalLLaMA", "CUDA", "MachineLearning"],
+    "timeout_seconds": 10,
+    "lookback_hours": 72,
+    "min_score": 10,
+    "rsshub_base_url": ""
   },
   "social_mcp": {
     "enabled": false,
@@ -40,6 +79,9 @@
   "novelty": {
     "resurface_gap_days": 30,
     "topics_path": "D:/dailyInformation/code/config/topics.example.json"
+  },
+  "ranking": {
+    "recency_half_life_hours": 36
   },
   "memory_guard": {
     "high_pressure_pct": 90,

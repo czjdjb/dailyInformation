@@ -21,13 +21,15 @@ from .base import RunContext, SourceAdapter
 ATOM_NS = "{http://www.w3.org/2005/Atom}"
 DC_NS = "{http://purl.org/dc/elements/1.1/}"
 
-# 综合博客/arXiv 强相关过滤（防止无关论文或通用新闻灌水）
+# 综合博客/arXiv/中文科技源强相关过滤（防止无关论文、航天/消费数码或通用新闻灌水）
 FRONTIER_KEYWORD_RE = re.compile(
-    r"\b(GPU|CUDA|Triton|CUTLASS|CuTe|PTX|vLLM|SGLang|FlashAttention|FlashInfer|TensorRT|llama\.cpp|"
+    r"\b(GPU|CUDA|Triton|CUTLASS|(?-i:CuTe)|PTX|vLLM|SGLang|FlashAttention|FlashInfer|TensorRT|llama\.cpp|"
     r"kernel|inference|serving|KV\s*cache|PagedAttention|RadixAttention|speculative|quantization|FP8|FP4|"
-    r"MoE|MLA|NCCL|NVLink|RDMA|Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|RL\s*infra|"
-    r"prefill|decode|throughput|latency|parallelism|compiler|MLIR|torch\.compile|DeepSeek|DFlash)\b|"
-    r"算子|推理|显存|量化|投机解码|内核|调度|集群",
+    r"MoE|(?-i:MLA)|NCCL|NVLink|RDMA|Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|RL\s*infra|"
+    r"prefill|decode|throughput|latency|parallelism|compiler|MLIR|torch\.compile|DeepSeek|DFlash|AI\s*Infra|"
+    r"MiniMax|Qwen|Kimi|GLM)\b|"
+    r"算子|大模型推理|推理框架|推理优化|显存|量化|投机解码|内核|算力集群|国产算力|国产芯片|昇腾|英伟达|"
+    r"强化学习|沙箱|智能体|AI基础设施|架构优化",
     re.I,
 )
 
@@ -66,7 +68,24 @@ def parse_opml(opml_path: str | Path) -> list[FeedSpec]:
     return feeds
 
 
+def resolve_rsshub_url(xml_url: str, rsshub_base_url: str = "") -> tuple[str | None, str | None]:
+    """将 rsshub://<route> 解析为实际 HTTP URL；未配置底座时返回 (None, 'rsshub_unconfigured')。"""
+    raw = (xml_url or "").strip()
+    if raw.lower().startswith("rsshub://"):
+        route = raw[len("rsshub://") :].lstrip("/")
+        base = (rsshub_base_url or "").strip().rstrip("/")
+        if not base:
+            return None, "rsshub_unconfigured"
+        return f"{base}/{route}", None
+    return raw, None
+
+
 def _infer_platform(xml_url: str, item_url: str) -> str:
+    raw_xml = (xml_url or "").strip().lower()
+    if raw_xml.startswith("rsshub://"):
+        route_head = raw_xml[len("rsshub://") :].lstrip("/").split("/", 1)[0]
+        if route_head in ("github", "bilibili", "zhihu", "xiaohongshu", "reddit", "telegram", "v2ex"):
+            return route_head
     combined = f"{xml_url} {item_url}".lower()
     if "github.com" in combined:
         return "github"
@@ -74,6 +93,20 @@ def _infer_platform(xml_url: str, item_url: str) -> str:
         return "arxiv"
     if "gpumode" in combined:
         return "gpumode"
+    if "news.google.com" in combined:
+        return "google_news"
+    if "reddit.com" in combined:
+        return "reddit"
+    if "qbitai.com" in combined:
+        return "qbitai"
+    if "infoq.cn" in combined:
+        return "infoq"
+    if "oschina.net" in combined:
+        return "oschina"
+    if "ithome.com" in combined:
+        return "ithome"
+    if "bilibili.com" in combined:
+        return "bilibili"
     return "rss"
 
 
@@ -214,6 +247,7 @@ class RssOpmlAdapter(SourceAdapter):
         max_items_per_feed: int = 20,
         max_workers: int = 4,
         lookback_hours_override: int | None = None,
+        rsshub_base_url: str = "",
     ) -> None:
         self._feeds = feeds
         self._opml_path = Path(opml_path) if opml_path else None
@@ -222,6 +256,7 @@ class RssOpmlAdapter(SourceAdapter):
         self._max_items = max_items_per_feed
         self._max_workers = max(1, min(6, max_workers))
         self._lookback_hours_override = lookback_hours_override
+        self._rsshub_base_url = (rsshub_base_url or "").strip().rstrip("/")
 
     @staticmethod
     def _default_http_fetch(url: str, timeout: int) -> str:
@@ -245,8 +280,18 @@ class RssOpmlAdapter(SourceAdapter):
         t0 = time.perf_counter()
         source_id = f"rss:{feed.title}"
         platform = _infer_platform(feed.xml_url, feed.html_url)
+        resolved_url, skip_reason = resolve_rsshub_url(feed.xml_url, self._rsshub_base_url)
+        if resolved_url is None:
+            return SourceRunResult(
+                source_id=source_id,
+                platform=platform,
+                status="empty",
+                error_code=skip_reason,
+                error_detail="未配置 rss.rsshub_base_url，已按 0 常驻策略跳过 rsshub:// 路由",
+                duration_ms=0,
+            )
         try:
-            xml_text = self._fetcher(feed.xml_url, self._timeout)
+            xml_text = self._fetcher(resolved_url, self._timeout)
             parsed = parse_feed_xml(
                 xml_text,
                 feed=feed,

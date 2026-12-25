@@ -120,11 +120,17 @@ def render_summary_markdown(
             ads = "、".join(it.ad_signals) if it.ad_signals else "可见范围未发现"
             pub = it.published_at or it.published_display or "发布日期未知"
             nov = f"`{it.novelty_status}`（{it.novelty_detail}）" if it.novelty_detail else f"`{it.novelty_status}`"
-            lines.append(f"### {idx}. {it.title} [src:{it.source_key}]")
+            corrob_tag = f" | 多源交叉印证 {it.corroboration_count} 平台" if it.corroboration_count >= 2 else ""
+            role_tag = " [同事件次要回声]" if it.cluster_role == "secondary" else ""
+            lines.append(f"### {idx}. {it.title}{role_tag} [src:{it.source_key}]")
             lines.append(
                 f"- 来源与作者：{it.platform}（{it.discovery_mode}） / {it.author or '未知作者'}（author_id: `{it.author_id or '无'}`）"
             )
-            lines.append(f"- 时间与初标：发布 `{pub}` | 审核初标 `{it.review_status}` | 商业信号：{ads}")
+            lines.append(
+                f"- 排序与初标：综合分 `{it.rank_score:.2f}`{corrob_tag} | 发布 `{pub}` | 审核初标 `{it.review_status}` | 商业信号：{ads}"
+            )
+            if it.score_reasons:
+                lines.append(f"- 排序依据：{'；'.join(it.score_reasons[:6])}")
             lines.append(f"- 新旧对比：{nov}")
             lines.append(f"- 原文链接：{it.canonical_url}（直链状态：`{it.direct_status}`）")
             if it.search_url:
@@ -141,8 +147,16 @@ def render_summary_markdown(
                     lines.append(f"  - {c_who}：{c_txt}")
             lines.append("")
 
-    career_cn = [i for i in items if i.lane == "career" and i.is_relevant and i.review_status != "ad_flagged"]
-    frontier = [i for i in items if i.lane == "frontier" and i.is_relevant and i.review_status != "ad_flagged"]
+    career_cn = sorted(
+        [i for i in items if i.lane == "career" and i.is_relevant and i.review_status != "ad_flagged"],
+        key=lambda x: (x.cluster_role == "primary", x.rank_score),
+        reverse=True,
+    )
+    frontier = sorted(
+        [i for i in items if i.lane == "frontier" and i.is_relevant and i.review_status != "ad_flagged"],
+        key=lambda x: (x.cluster_role == "primary", x.rank_score),
+        reverse=True,
+    )
     filtered = [i for i in items if not i.is_relevant or i.review_status == "ad_flagged"]
 
     _emit_group("就业与实习（国内有效候选）", career_cn)
@@ -155,7 +169,15 @@ def render_summary_markdown(
 
 def render_clean_daily_report(*, run_date: str, items: list[CollectedItem]) -> str:
     """按用户最终偏好生成极简干货版《每日报告》模板：开头只留日期，不含技术元信息、海外实习及第 4/5 节。"""
-    valid = [i for i in items if i.is_relevant and i.review_status != "ad_flagged"]
+    valid = sorted(
+        [
+            i
+            for i in items
+            if i.is_relevant and i.review_status != "ad_flagged" and i.cluster_role != "secondary"
+        ],
+        key=lambda x: x.rank_score,
+        reverse=True,
+    )
     career = [i for i in valid if i.lane == "career" and i.region != "overseas"]
     frontier = [i for i in valid if i.lane == "frontier"]
 

@@ -11,6 +11,7 @@ from .adapters.base import RunContext, SourceAdapter
 from .config_loader import get_memory_thresholds, load_effective_profile
 from .exporter import export_daily_summary
 from .models import SourceRunResult
+from .ranking import cluster_and_rank_items
 from .rules import screen_item
 from .safety import (
     MemoryStatus,
@@ -199,6 +200,17 @@ def run_collection(
             notes=f"profile_loader={profile_loader}; {mem_decision.reason}",
         )
         day_items = store.list_posts_for_date(eff_date)
+        ranking_cfg = settings.get("ranking", {})
+        half_life = float(ranking_cfg.get("recency_half_life_hours", 36.0))
+        day_items = cluster_and_rank_items(
+            day_items,
+            run_date=eff_date,
+            reference_time=eff_captured,
+            feedback_weights=store.get_feedback_weights(),
+            watched_authors=store.get_watched_author_tiers(),
+            half_life_hours=half_life,
+        )
+        store.update_post_rankings(day_items)
 
     run_summary = {
         "run_id": eff_run_id,

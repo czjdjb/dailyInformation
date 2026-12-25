@@ -15,9 +15,14 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from personal_intel.adapters.bilibili_adapter import BilibiliPublicAdapter
 from personal_intel.adapters.fixture_adapter import FixtureAdapter
-from personal_intel.adapters.rss_adapter import FeedSpec, RssOpmlAdapter, parse_feed_xml, parse_opml
+from personal_intel.adapters.google_news_adapter import GoogleNewsRssAdapter
+from personal_intel.adapters.hn_adapter import HackerNewsAdapter
+from personal_intel.adapters.reddit_adapter import RedditPublicAdapter
+from personal_intel.adapters.rss_adapter import FeedSpec, RssOpmlAdapter, parse_feed_xml, parse_opml, resolve_rsshub_url
 from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter
+from personal_intel.adapters.trend_adapter import GitHubTrendingAdapter
 from personal_intel.adapters.v2ex_adapter import V2exPublicAdapter
 from personal_intel.cli import main as cli_main
 from personal_intel.config_loader import load_effective_profile, load_settings
@@ -30,6 +35,7 @@ from personal_intel.lifecycle import (
 )
 from personal_intel.models import CollectedItem, SourceRunResult
 from personal_intel.pipeline import run_collection
+from personal_intel.ranking import cluster_and_rank_items
 from personal_intel.rules import extract_topic_tags
 from personal_intel.safety import (
     MemoryStatus,
@@ -1048,6 +1054,503 @@ class Stage1AcceptanceTests(unittest.TestCase):
             self.assertEqual(summary["local_post_count"], 1)
             self.assertEqual(summary["relevant_non_ad_count"], 1)
             self.assertEqual(len(summary["watch_records"]), 1)
+
+    # 验收 14：Horizon 扩展（Hacker News Algolia + Google News RSS + Reddit 技术前沿与风控阻断）
+    def test_14_horizon_hn_gnews_and_reddit_guard(self) -> None:
+        now_ts = 1798192800  # 2026-12-25T18:00:00+08:00
+        hn_payload = json.dumps(
+            {
+                "hits": [
+                    {
+                        "objectID": "45001122",
+                        "title": "FlashAttention-4 FP4 Kernel Benchmarks on Blackwell B200",
+                        "url": "https://example.org/fa4-b200",
+                        "author": "cuda_dev",
+                        "points": 188,
+                        "num_comments": 64,
+                        "created_at_i": now_ts - 3600,
+                    },
+                    {
+                        "objectID": "45001123",
+                        "title": "Ask HN: Who is hiring? (CUDA / GPU Roles)",
+                        "url": "",
+                        "author": "whoishiring",
+                        "points": 320,
+                        "num_comments": 400,
+                        "created_at_i": now_ts - 3600,
+                    },
+                ]
+            }
+        )
+        hn_adapter = HackerNewsAdapter(queries=["CUDA FlashAttention"], fetcher=lambda _u, _t: hn_payload)
+
+        gnews_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Google News</title>
+          <item>
+            <title>腾讯云联合 MiniMax 完成 20 余项沙箱优化，加速大模型强化学习推理 - 量子位</title>
+            <link>https://news.google.com/rss/articles/demo_minimax_01</link>
+            <guid>gnews_minimax_01</guid>
+            <pubDate>Fri, 25 Dec 2026 07:30:00 GMT</pubDate>
+            <description>聚焦 Agent 沙箱与大模型推理集群优化。</description>
+            <source url="https://www.qbitai.com">量子位</source>
+          </item>
+          <item>
+            <title>某品牌新款咖啡机上市 - 生活周刊</title>
+            <link>https://news.google.com/rss/articles/demo_coffee_02</link>
+            <guid>gnews_coffee_02</guid>
+            <pubDate>Fri, 25 Dec 2026 07:30:00 GMT</pubDate>
+            <description>家电消费新品评测。</description>
+            <source url="https://example.com">生活周刊</source>
+          </item>
+        </channel></rss>"""
+        gnews_adapter = GoogleNewsRssAdapter(
+            queries=[{"name": "cn_test", "query": "AI Infra", "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans", "region": "cn_mainland"}],
+            fetcher=lambda _u, _t: gnews_xml,
+        )
+
+        reddit_json = json.dumps(
+            {
+                "data": {
+                    "children": [
+                        {
+                            "data": {
+                                "name": "t3_cuda991",
+                                "title": "Warp specialization with TMA in CUTLASS 4.9",
+                                "selftext": "Measured 1.3x speedup on RTX 5060 / Blackwell.",
+                                "permalink": "/r/CUDA/comments/cuda991/warp_tma/",
+                                "author": "kernel_hacker",
+                                "score": 95,
+                                "num_comments": 21,
+                                "created_utc": now_ts - 7200,
+                            }
+                        },
+                        {
+                            "data": {
+                                "name": "t3_job992",
+                                "title": "CUDA GPU Internship Interview Advice for US New Grad",
+                                "selftext": "Looking for Bay Area salary and resume feedback.",
+                                "permalink": "/r/CUDA/comments/job992/intern/",
+                                "author": "us_student",
+                                "score": 120,
+                                "num_comments": 40,
+                                "created_utc": now_ts - 7200,
+                            }
+                        },
+                    ]
+                }
+            }
+        )
+        reddit_ok = RedditPublicAdapter(subreddits=["CUDA"], fetcher=lambda _u, _t: reddit_json)
+
+        normal_mem = MemoryStatus(memory_load_pct=65.0, total_phys_mb=16384.0, avail_phys_mb=5000.0)
+        res = run_collection(
+            settings=self.settings,
+            adapters=[hn_adapter, gnews_adapter, reddit_ok],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            captured_at="2026-12-25T18:30:00+08:00",
+        )
+        self.assertEqual(res["overall_status"], "ok")
+        self.assertEqual(res["total_items_in_day"], 3)
+        with IntelStore(self.db_path) as store:
+            self.assertIsNotNone(store.get_post("hackernews:45001122"))
+            self.assertIsNone(store.get_post("hackernews:45001123"))
+            gn = store.get_post("google_news:gnews_minimax_01")
+            assert gn is not None
+            self.assertNotIn(" - 量子位", gn.title)
+            self.assertEqual(gn.author, "量子位")
+            self.assertIsNotNone(store.get_post("reddit:t3_cuda991"))
+            self.assertIsNone(store.get_post("reddit:t3_job992"))
+
+        # Reddit 遇 HTML 拦截页时立刻阻断并不继续请求后续子版
+        reddit_calls: list[str] = []
+
+        def _html_block(url: str, _t: int) -> str:
+            reddit_calls.append(url)
+            return "<!DOCTYPE html><html><body>Blocked</body></html>"
+
+        reddit_blocked = RedditPublicAdapter(subreddits=["LocalLLaMA", "CUDA"], fetcher=_html_block)
+        res_blk = run_collection(
+            settings=self.settings,
+            adapters=[reddit_blocked],
+            run_date="2026-12-26",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+        )
+        self.assertEqual(res_blk["overall_status"], "blocked")
+        self.assertEqual(len(reddit_calls), 1)
+
+    # 验收 15：TrendRadar GitHub Trending + B 站公开只读（含风控阻断）+ rsshub:// 协议零常驻解析
+    def test_15_trend_github_bilibili_and_rsshub_protocol(self) -> None:
+        now_ts = 1798192800
+        gh_html = """
+        <article class="Box-row">
+          <h2><a href="/deepseek-ai/FlashMLA-Demo">deepseek-ai / FlashMLA-Demo</a></h2>
+          <p class="col-9 color-fg-muted my-1 pr-4">High-throughput CUDA MLA decoding kernels for Hopper and Blackwell GPUs.</p>
+          <span itemprop="programmingLanguage">CUDA</span>
+          <span>1,280 stars today</span>
+        </article>
+        <article class="Box-row">
+          <h2><a href="/someone/cute-wallpaper-pack">someone / cute-wallpaper-pack</a></h2>
+          <p class="col-9 color-fg-muted my-1 pr-4">Minimal desktop wallpapers for macOS.</p>
+          <span itemprop="programmingLanguage">CSS</span>
+          <span>450 stars today</span>
+        </article>
+        """
+        gh_adapter = GitHubTrendingAdapter(
+            targets=[{"name": "daily_all", "language": "", "since": "daily"}],
+            fetcher=lambda _u, _t: gh_html,
+        )
+
+        bili_ok_json = json.dumps(
+            {
+                "code": 0,
+                "message": "0",
+                "data": {
+                    "list": [
+                        {
+                            "bvid": "BV1cudaTest99",
+                            "title": "从零手写 Triton FlashAttention 算子与 Nsight 瓶颈定位",
+                            "desc": "实测 RTX 5060 显存带宽与 shared memory 优化。",
+                            "tname": "计算机技术",
+                            "pubdate": now_ts - 3600,
+                            "owner": {"mid": 123456, "name": "算子研究社"},
+                            "stat": {"view": 38000, "like": 2400, "reply": 180},
+                        },
+                        {
+                            "bvid": "BV1lifeNoise88",
+                            "title": "周末露营美食制作 vlog",
+                            "desc": "烤肉教程。",
+                            "tname": "日常",
+                            "pubdate": now_ts - 3600,
+                            "owner": {"mid": 654321, "name": "美食博主"},
+                            "stat": {"view": 90000, "like": 5000, "reply": 300},
+                        },
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+        bili_block_json = json.dumps({"code": -352, "message": "风控校验失败"})
+
+        def _bili_fetcher(url: str, _t: int) -> str:
+            return bili_block_json if "risk_ep" in url else bili_ok_json
+
+        bili_adapter = BilibiliPublicAdapter(
+            endpoints=[
+                {"name": "tech_newlist", "url": "https://api.bilibili.com/x/web-interface/newlist?rid=188"},
+                {"name": "risk_ep", "url": "https://api.bilibili.com/x/web-interface/risk_ep"},
+            ],
+            fetcher=_bili_fetcher,
+        )
+
+        # rsshub:// 未配置底座时安全跳过（0 报错），配置后准确展开 URL
+        self.assertEqual(resolve_rsshub_url("rsshub://github/trending/daily/cuda", ""), (None, "rsshub_unconfigured"))
+        self.assertEqual(
+            resolve_rsshub_url("rsshub://github/trending/daily/cuda", "http://127.0.0.1:1200/"),
+            ("http://127.0.0.1:1200/github/trending/daily/cuda", None),
+        )
+
+        fetched_rsshub_urls: list[str] = []
+        sample_rsshub_xml = """<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0"><channel><title>RSSHub Demo</title>
+          <item>
+            <title>vLLM PagedAttention KV Cache Benchmark</title>
+            <link>https://example.org/vllm-kv</link>
+            <guid>rsshub_vllm_01</guid>
+            <pubDate>Fri, 25 Dec 2026 08:00:00 GMT</pubDate>
+            <description>CUDA inference latency test.</description>
+          </item>
+        </channel></rss>"""
+
+        def _rsshub_fetch(url: str, _t: int) -> str:
+            fetched_rsshub_urls.append(url)
+            return sample_rsshub_xml
+
+        rsshub_unconfigured = RssOpmlAdapter(
+            feeds=[FeedSpec(title="RSSHub Skip", xml_url="rsshub://github/trending/daily/cuda")],
+            rsshub_base_url="",
+            fetcher=_rsshub_fetch,
+        )
+        rsshub_configured = RssOpmlAdapter(
+            feeds=[FeedSpec(title="RSSHub Active", xml_url="rsshub://github/trending/daily/cuda")],
+            rsshub_base_url="http://127.0.0.1:1200",
+            fetcher=_rsshub_fetch,
+        )
+
+        normal_mem = MemoryStatus(memory_load_pct=65.0, total_phys_mb=16384.0, avail_phys_mb=5000.0)
+        res = run_collection(
+            settings=self.settings,
+            adapters=[gh_adapter, bili_adapter, rsshub_unconfigured, rsshub_configured],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            captured_at="2026-12-25T18:30:00+08:00",
+        )
+        self.assertEqual(res["overall_status"], "partial")  # risk_ep 优雅 blocked，其余正常
+        self.assertEqual(res["total_items_in_day"], 3)
+        self.assertEqual(fetched_rsshub_urls, ["http://127.0.0.1:1200/github/trending/daily/cuda"])
+        by_src = {s["source_id"]: s for s in res["sources"]}
+        self.assertEqual(by_src["bilibili:risk_ep"]["status"], "blocked")
+        self.assertEqual(by_src["rss:RSSHub Skip"]["status"], "empty")
+        self.assertEqual(by_src["rss:RSSHub Skip"]["error_code"], "rsshub_unconfigured")
+        with IntelStore(self.db_path) as store:
+            self.assertIsNotNone(store.get_post("github:trending_deepseek-ai_FlashMLA-Demo"))
+            self.assertIsNone(store.get_post("github:trending_someone_cute-wallpaper-pack"))
+            self.assertIsNotNone(store.get_post("bilibili:BV1cudaTest99"))
+            self.assertIsNone(store.get_post("bilibili:BV1lifeNoise88"))
+
+    # 验收 16：跨源交叉印证聚簇、国内独立面经绝不误合并、时间衰减与跨天已见降权
+    def test_16_cross_source_clustering_recency_and_cross_day_dedup(self) -> None:
+        items = [
+            # 同事件跨 3 平台（GitHub + HN + Google News）-> 应聚簇且主条目获得多源交叉印证加分
+            CollectedItem(
+                source_key="github:vllm_v036",
+                platform="github",
+                post_id="vllm_v036",
+                lane="frontier",
+                region="global",
+                title="vLLM v0.36.0 Blackwell FP4 FlashAttention Release",
+                canonical_url="https://github.com/vllm-project/vllm/releases/tag/v0.36.0",
+                published_at="2026-12-25T16:00:00+08:00",
+                captured_at="2026-12-25T18:00:00+08:00",
+                first_seen_at="2026-12-25T18:00:00+08:00",
+                evidence_type="official",
+                review_status="clear_pass",
+                novelty_status="NEW",
+            ),
+            CollectedItem(
+                source_key="hackernews:998877",
+                platform="hackernews",
+                post_id="998877",
+                lane="frontier",
+                region="global",
+                title="vLLM v0.36.0 Blackwell FP4 FlashAttention Release Discussion",
+                canonical_url="https://news.ycombinator.com/item?id=998877",
+                published_at="2026-12-25T16:30:00+08:00",
+                captured_at="2026-12-25T18:00:00+08:00",
+                first_seen_at="2026-12-25T18:00:00+08:00",
+                review_status="clear_pass",
+                novelty_status="NEW",
+            ),
+            CollectedItem(
+                source_key="google_news:g_vllm_36",
+                platform="google_news",
+                post_id="g_vllm_36",
+                lane="frontier",
+                region="global",
+                title="vLLM v0.36.0 Blackwell FP4 FlashAttention",
+                canonical_url="https://news.google.com/rss/articles/vllm_36",
+                published_at="2026-12-25T17:00:00+08:00",
+                captured_at="2026-12-25T18:00:00+08:00",
+                first_seen_at="2026-12-25T18:00:00+08:00",
+                review_status="clear_pass",
+                novelty_status="NEW",
+            ),
+            # 跨天已见条目（昨天入库）-> 应被降权
+            CollectedItem(
+                source_key="github:old_yesterday",
+                platform="github",
+                post_id="old_yesterday",
+                lane="frontier",
+                region="global",
+                title="Triton 3.9.0 Minor Patch",
+                canonical_url="https://github.com/triton-lang/triton/releases/tag/v3.9.0",
+                published_at="2026-12-24T08:00:00+08:00",
+                captured_at="2026-12-25T18:00:00+08:00",
+                first_seen_at="2026-12-24T09:00:00+08:00",
+                evidence_type="official",
+                review_status="clear_pass",
+                novelty_status="ONGOING",
+            ),
+            # 两位不同作者的同公司国内面经 -> 严禁合并，保持各自 primary
+            CollectedItem(
+                source_key="zhihu:cand_a",
+                platform="zhihu",
+                post_id="cand_a",
+                lane="career",
+                region="cn_mainland",
+                title="字节 AI Infra 暑期实习一面面经 CUDA Triton",
+                author="候选人甲",
+                author_id="u_alpha",
+                canonical_url="https://zhuanlan.zhihu.com/p/cand_a",
+                published_at="2026-12-25T15:00:00+08:00",
+                captured_at="2026-12-25T18:00:00+08:00",
+                first_seen_at="2026-12-25T18:00:00+08:00",
+                review_status="needs_llm_review",
+            ),
+            CollectedItem(
+                source_key="zhihu:cand_b",
+                platform="zhihu",
+                post_id="cand_b",
+                lane="career",
+                region="cn_mainland",
+                title="字节 AI Infra 暑期实习一面面经 CUDA Triton",
+                author="候选人乙",
+                author_id="u_beta",
+                canonical_url="https://zhuanlan.zhihu.com/p/cand_b",
+                published_at="2026-12-25T15:05:00+08:00",
+                captured_at="2026-12-25T18:00:00+08:00",
+                first_seen_at="2026-12-25T18:00:00+08:00",
+                review_status="needs_llm_review",
+            ),
+        ]
+
+        ranked = cluster_and_rank_items(
+            items,
+            run_date="2026-12-25",
+            reference_time="2026-12-25T18:30:00+08:00",
+        )
+        by_key = {it.source_key: it for it in ranked}
+        self.assertEqual(by_key["github:vllm_v036"].corroboration_count, 3)
+        self.assertEqual(by_key["github:vllm_v036"].cluster_id, by_key["hackernews:998877"].cluster_id)
+        self.assertEqual(by_key["github:vllm_v036"].cluster_id, by_key["google_news:g_vllm_36"].cluster_id)
+        roles = {
+            by_key["github:vllm_v036"].cluster_role,
+            by_key["hackernews:998877"].cluster_role,
+            by_key["google_news:g_vllm_36"].cluster_role,
+        }
+        self.assertEqual(roles, {"primary", "secondary"})
+        # 多源印证主条目必须显著高于昨天已见旧条目
+        self.assertGreater(by_key["github:vllm_v036"].rank_score, by_key["github:old_yesterday"].rank_score + 4.0)
+        self.assertTrue(any("跨天已见" in r for r in by_key["github:old_yesterday"].score_reasons))
+        # 两位不同作者的国内面经绝对不能被聚成一个簇
+        self.assertNotEqual(by_key["zhihu:cand_a"].cluster_id, by_key["zhihu:cand_b"].cluster_id)
+        self.assertEqual(by_key["zhihu:cand_a"].cluster_role, "primary")
+        self.assertEqual(by_key["zhihu:cand_b"].cluster_role, "primary")
+        # 清爽日报自动隐藏 secondary 回声但保留主条目和两位独立候选人
+        clean_md = render_clean_daily_report(run_date="2026-12-25", items=ranked)
+        self.assertIn("zhihu:cand_a", clean_md)
+        self.assertIn("zhihu:cand_b", clean_md)
+        self.assertEqual(clean_md.count("vLLM v0.36.0"), 2)  # 仅在顶栏新发现+正文主条目各出现一次，无次要回声重复
+
+    # 验收 17：NewsBlur 式本地反馈权重学习 CLI（影响排序且绝不改写永久 profile.json）
+    def test_17_newsblur_feedback_weights_cli_and_ranking(self) -> None:
+        isolated_profile = self.sandbox_root / "profile_readonly.json"
+        profile_text_before = EXAMPLE_PROFILE.read_text(encoding="utf-8")
+        isolated_profile.write_text(profile_text_before, encoding="utf-8")
+        self.settings["profile"]["file_path"] = str(isolated_profile)
+        local_cfg = self.sandbox_root / "settings_fb.json"
+        local_cfg.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        item_a = CollectedItem(
+            source_key="zhihu:fb_a",
+            platform="zhihu",
+            post_id="fb_a",
+            lane="frontier",
+            region="cn_mainland",
+            title="Triton 编程实践笔记",
+            author="硬核作者A",
+            author_id="author_a",
+            canonical_url="https://zhuanlan.zhihu.com/p/fb_a",
+            published_at="2026-12-25T15:00:00+08:00",
+            captured_at="2026-12-25T18:00:00+08:00",
+            first_seen_at="2026-12-25T18:00:00+08:00",
+            topic_tags=["Triton 编程"],
+            review_status="clear_pass",
+        )
+        item_b = CollectedItem(
+            source_key="zhihu:fb_b",
+            platform="zhihu",
+            post_id="fb_b",
+            lane="frontier",
+            region="cn_mainland",
+            title="泛泛而谈的行业观察",
+            author="灌水作者B",
+            author_id="author_b",
+            canonical_url="https://zhuanlan.zhihu.com/p/fb_b",
+            published_at="2026-12-25T15:00:00+08:00",
+            captured_at="2026-12-25T18:00:00+08:00",
+            first_seen_at="2026-12-25T18:00:00+08:00",
+            topic_tags=["量化与低精度推理"],
+            review_status="clear_pass",
+        )
+        with IntelStore(self.db_path) as store:
+            store.record_batch(
+                run_id="run-fb",
+                run_date="2026-12-25",
+                timezone="Asia/Shanghai",
+                window_start="2026-12-24T18:00:00+08:00",
+                window_end="2026-12-25T18:00:00+08:00",
+                profile_revision=2,
+                overall_status="ok",
+                memory_level="normal",
+                created_at="2026-12-25T18:00:00+08:00",
+            )
+            store.upsert_post(item_a, run_id="run-fb", run_date="2026-12-25")
+            store.upsert_post(item_b, run_id="run-fb", run_date="2026-12-25")
+            store.save_report_index(
+                report_id="PI-20261225-99",
+                report_date="2026-12-25",
+                run_id="run-fb",
+                items=[
+                    {"item_id": "1", "title": item_a.title, "source_keys": ["zhihu:fb_a"]},
+                    {"item_id": "2", "title": item_b.title, "source_keys": ["zhihu:fb_b"]},
+                ],
+                synced_at="2026-12-25T18:05:00+08:00",
+            )
+
+        # 通过日报编号点赞第 1 条、点踩第 2 条
+        self.assertEqual(
+            cli_main(
+                [
+                    "--settings",
+                    str(local_cfg),
+                    "feedback",
+                    "--sentiment",
+                    "like",
+                    "--report-id",
+                    "PI-20261225-99",
+                    "--item-id",
+                    "1",
+                    "--reason",
+                    "硬核干货多看",
+                ]
+            ),
+            0,
+        )
+        self.assertEqual(
+            cli_main(
+                [
+                    "--settings",
+                    str(local_cfg),
+                    "feedback",
+                    "--sentiment",
+                    "dislike",
+                    "--report-id",
+                    "PI-20261225-99",
+                    "--item-id",
+                    "2",
+                    "--reason",
+                    "太水少看",
+                ]
+            ),
+            0,
+        )
+        self.assertEqual(cli_main(["--settings", str(local_cfg), "feedback-list"]), 0)
+
+        # 验证永久 profile.json 纹丝不动
+        self.assertEqual(isolated_profile.read_text(encoding="utf-8"), profile_text_before)
+
+        # 验证反馈权重显著拉开了排序分
+        with IntelStore(self.db_path) as store:
+            fb_weights = store.get_feedback_weights()
+            self.assertGreater(fb_weights[("author", "zhihu:author_a")], 0.0)
+            self.assertLess(fb_weights[("author", "zhihu:author_b")], 0.0)
+            ranked = cluster_and_rank_items(
+                [item_b, item_a],
+                run_date="2026-12-25",
+                reference_time="2026-12-25T18:30:00+08:00",
+                feedback_weights=fb_weights,
+            )
+            self.assertEqual(ranked[0].source_key, "zhihu:fb_a")
+            self.assertGreater(ranked[0].rank_score, ranked[1].rank_score + 2.5)
+
+        # 清空本地反馈权重
+        self.assertEqual(cli_main(["--settings", str(local_cfg), "feedback-reset"]), 0)
+        with IntelStore(self.db_path) as store:
+            self.assertEqual(len(store.list_feedback_weights()), 0)
 
 
 if __name__ == "__main__":

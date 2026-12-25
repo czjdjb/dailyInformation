@@ -35,7 +35,7 @@ CAREER_HINTS = re.compile(
     re.I,
 )
 FRONTIER_HINTS = re.compile(
-    r"vLLM|SGLang|FlashAttention|Triton|CUDA|PTX|CUTLASS|CuTe|GPU MODE|benchmark|release|v\d+\.\d+|arxiv|paper|kernel|quantization|FP8|FP4|WGMMA|TMA|Agent Infra|MCP|Nsight|PagedAttention|RadixAttention|Speculative|DeepEP|MoE|MLA|postmortem|推理优化|大模型推理|算子|显存优化|投机解码|量化|论文|开源|实测|源码",
+    r"vLLM|SGLang|FlashAttention|Triton|CUDA|PTX|CUTLASS|(?-i:\bCuTe\b)|GPU MODE|benchmark|release|v\d+\.\d+|arxiv|paper|kernel|quantization|FP8|FP4|WGMMA|TMA|Agent Infra|MCP|Nsight|PagedAttention|RadixAttention|Speculative|DeepEP|MoE|(?-i:\bMLA\b)|postmortem|推理优化|大模型推理|算子|显存优化|投机解码|量化|论文|开源|实测|源码",
     re.I,
 )
 LIFESTYLE_NOISE_HINTS = re.compile(
@@ -47,8 +47,8 @@ REPOST_HINTS = re.compile(r"(转载|搬运|转自|来源[:：]|汇总整理自)"
 # 用于话题记忆库（topic_memory）的细分技术点、考点与招聘动态词典
 TOPIC_TAG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("CUDA 算子与底层", re.compile(r"\bCUDA\b|warp\s*reduction|shared\s*memory|bank\s*conflict|PTX|GPU\s*Kernel", re.I)),
-    ("Triton 编程", re.compile(r"\bTriton\b|triton\s*softmax|tl\.dot|tile", re.I)),
-    ("CUTLASS/CuTe/TMA", re.compile(r"\bCUTLASS\b|\bCuTe\b|\bWGMMA\b|\bTMA\b|Blackwell|Hopper", re.I)),
+    ("Triton 编程", re.compile(r"\bTriton\b|triton\s*softmax|tl\.dot|cuTile|tilelang", re.I)),
+    ("CUTLASS/CuTe/TMA", re.compile(r"\bCUTLASS\b|(?-i:\bCuTe\b)|\bWGMMA\b|\bTMA\b|Blackwell|Hopper", re.I)),
     ("FlashAttention", re.compile(r"FlashAttention|FlashDecoding|FlashMLA|在线\s*softmax", re.I)),
     ("vLLM 与 PagedAttention", re.compile(r"\bvLLM\b|PagedAttention|连续批处理|Continuous\s*Batching", re.I)),
     ("SGLang 与 RadixAttention", re.compile(r"\bSGLang\b|RadixAttention|Prefix\s*Caching", re.I)),
@@ -246,7 +246,19 @@ def screen_item(
             frontier_score += len(_match_terms(corpus, frontier_cfg.get("terms", [])))
             if FRONTIER_HINTS.search(corpus):
                 frontier_score += 2
-            if item.platform in ("github", "arxiv", "rss", "gpumode"):
+            if item.platform in (
+                "github",
+                "arxiv",
+                "rss",
+                "gpumode",
+                "hackernews",
+                "google_news",
+                "reddit",
+                "qbitai",
+                "infoq",
+                "oschina",
+                "ithome",
+            ):
                 frontier_score += 2
         if career_score == 0 and frontier_score == 0:
             item.lane = "unclassified"
@@ -259,7 +271,18 @@ def screen_item(
     if item.region in ("", "unknown"):
         if OVERSEAS_HINTS.search(corpus) and not CN_MAINLAND_HINTS.search(corpus):
             item.region = "overseas"
-        elif CN_MAINLAND_HINTS.search(corpus) or item.platform in ("xiaohongshu", "zhihu", "nowcoder", "maimai"):
+        elif CN_MAINLAND_HINTS.search(corpus) or item.platform in (
+            "xiaohongshu",
+            "zhihu",
+            "nowcoder",
+            "maimai",
+            "v2ex",
+            "bilibili",
+            "qbitai",
+            "infoq",
+            "oschina",
+            "ithome",
+        ):
             item.region = "cn_mainland"
         else:
             item.region = "global"

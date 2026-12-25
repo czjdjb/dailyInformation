@@ -28,5 +28,11 @@
       <outline type="rss" text="arXiv cs.DC" title="arXiv cs.DC" xmlUrl="https://rss.arxiv.org/rss/cs.DC" htmlUrl="https://arxiv.org/list/cs.DC/recent" category="frontier" filterMode="keyword" />
       <outline type="rss" text="arXiv cs.PF" title="arXiv cs.PF" xmlUrl="https://rss.arxiv.org/rss/cs.PF" htmlUrl="https://arxiv.org/list/cs.PF/recent" category="frontier" filterMode="keyword" />
     </outline>
+    <outline text="中文科技前沿与行业热点（TrendRadar 关键词监控，已实测当日连通）" title="frontier">
+      <outline type="rss" text="量子位 QbitAI" title="量子位 QbitAI" xmlUrl="https://www.qbitai.com/feed" htmlUrl="https://www.qbitai.com/" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="InfoQ 中文" title="InfoQ 中文" xmlUrl="https://www.infoq.cn/feed" htmlUrl="https://www.infoq.cn/" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="OSCHINA 开源资讯" title="OSCHINA 开源资讯" xmlUrl="https://www.oschina.net/news/rss" htmlUrl="https://www.oschina.net/news" category="frontier" filterMode="keyword" />
+      <outline type="rss" text="IT之家科技快讯" title="IT之家科技快讯" xmlUrl="https://www.ithome.com/rss/" htmlUrl="https://www.ithome.com/" category="frontier" filterMode="keyword" />
+    </outline>
   </body>
 </opml>
