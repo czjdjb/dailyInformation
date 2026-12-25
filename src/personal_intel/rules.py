@@ -338,13 +338,15 @@ def screen_item(
         "meituan_campus",
     ) or (item.lane == "frontier" and not existing_signals):
         item.review_status = "clear_pass"
-        if item.evidence_type == "unknown" and item.platform in (
-            "github",
-            "xiaohongshu_campus",
-            "kuaishou_campus",
-            "tencent_campus",
-            "tencent_careers",
-            "meituan_campus",
+        if item.evidence_type == "unknown" and (
+            (item.platform == "github" and not item.source_id.startswith("trend:"))
+            or item.platform in (
+                "xiaohongshu_campus",
+                "kuaishou_campus",
+                "tencent_campus",
+                "tencent_careers",
+                "meituan_campus",
+            )
         ):
             item.evidence_type = "official"
     else:

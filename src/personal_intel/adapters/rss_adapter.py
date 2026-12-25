@@ -172,6 +172,11 @@ def parse_feed_xml(
             author = (author_el.findtext(f"{ns}name") if author_el is not None else "") or feed.title
             summary = _strip_tags(entry.findtext(f"{ns}summary") or entry.findtext(f"{ns}content"))
             platform = _infer_platform(feed.xml_url, link)
+            display_title = title or "(无标题)"
+            if platform == "github" and feed.title.lower().endswith("releases"):
+                project_name = re.sub(r"\s+releases$", "", feed.title, flags=re.I).strip()
+                if project_name and project_name.lower() not in display_title.lower():
+                    display_title = f"[{project_name}] {display_title}"
             clean_url = normalize_url(link or feed.html_url or feed.xml_url)
             source_key, post_id = make_source_key(platform, entry_id or None, clean_url)
             items.append(
@@ -181,7 +186,7 @@ def parse_feed_xml(
                     post_id=post_id,
                     lane=feed.category or "frontier",
                     region="global",
-                    title=title or "(无标题)",
+                    title=display_title,
                     author=author.strip(),
                     author_id=feed.title.lower().replace(" ", "_"),
                     author_url=feed.html_url,

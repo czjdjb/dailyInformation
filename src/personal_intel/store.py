@@ -989,7 +989,8 @@ class IntelStore:
                 platform,
                 COUNT(*) AS total_runs,
                 SUM(CASE WHEN status IN ('ok', 'empty') THEN 1 ELSE 0 END) AS success_runs,
-                SUM(CASE WHEN status IN ('blocked', 'error', 'deferred_high_memory') THEN 1 ELSE 0 END) AS failed_runs,
+                SUM(CASE WHEN status IN ('blocked', 'error') THEN 1 ELSE 0 END) AS failed_runs,
+                SUM(CASE WHEN status = 'deferred_high_memory' THEN 1 ELSE 0 END) AS deferred_runs,
                 SUM(fetched_count) AS total_fetched,
                 SUM(new_count) AS total_new,
                 SUM(deduped_count) AS total_deduped,
@@ -1003,13 +1004,16 @@ class IntelStore:
         for r in rows:
             fetched = int(r["total_fetched"] or 0)
             total_runs = int(r["total_runs"] or 0)
+            deferred_runs = int(r["deferred_runs"] or 0)
+            effective_runs = max(0, total_runs - deferred_runs)
             stats.append(
                 {
                     "source_id": r["source_id"],
                     "platform": r["platform"],
                     "total_runs": total_runs,
-                    "success_rate": round((r["success_runs"] or 0) / total_runs, 3) if total_runs else 0.0,
+                    "success_rate": round((r["success_runs"] or 0) / effective_runs, 3) if effective_runs else 1.0,
                     "failed_runs": int(r["failed_runs"] or 0),
+                    "deferred_runs": deferred_runs,
                     "total_fetched": fetched,
                     "total_new": int(r["total_new"] or 0),
                     "dedup_rate": round((r["total_deduped"] or 0) / fetched, 3) if fetched else 0.0,
