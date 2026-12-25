@@ -20,9 +20,12 @@ SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 
 HN_FRONTIER_RE = re.compile(
     r"\b(GPU|CUDA|Triton|CUTLASS|(?-i:CuTe)|PTX|vLLM|SGLang|FlashAttention|FlashInfer|TensorRT|llama\.cpp|"
-    r"kernel|inference|serving|KV\s*cache|PagedAttention|RadixAttention|speculative|quantization|FP8|FP4|"
-    r"MoE|(?-i:MLA)|NCCL|NVLink|RDMA|Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|"
-    r"DeepSeek|PyTorch|compiler|MLIR|torch\.compile|SIMD|WebGPU|ROCm|MLX)\b",
+    r"LMCache|Mooncake|Dynamo|AIBrix|SkyPilot|Firecracker|MicroVM|E2B|OpenHands|"
+    r"Agent\s*Runtime|AI\s*Runtime|Inference\s*Runtime|AI\s*Systems|Orchestrat|Multi-?Agent|"
+    r"kernel|inference|serving|KV\s*cache|PagedAttention|RadixAttention|Continuous\s*Batching|"
+    r"GPU\s*Schedul|speculative|quantization|FP8|FP4|MoE|(?-i:MLA)|NCCL|NVLink|RDMA|"
+    r"Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|"
+    r"DeepSeek|PyTorch|compiler|MLIR|torch\.compile|SIMD|WebGPU|ROCm|MLX|profiling|benchmark)\b",
     re.I,
 )
 HN_JOB_NOISE_RE = re.compile(
@@ -33,10 +36,10 @@ HN_JOB_NOISE_RE = re.compile(
 DEFAULT_HN_QUERIES: list[str] = [
     "CUDA",
     "vLLM",
-    "SGLang",
-    "Triton",
-    "GPU kernel",
+    "Agent runtime",
     "Agent sandbox",
+    "KV cache",
+    "GPU scheduling",
 ]
 
 

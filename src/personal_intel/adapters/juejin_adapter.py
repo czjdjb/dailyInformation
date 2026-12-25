@@ -17,10 +17,13 @@ from .base import RunContext, SourceAdapter
 SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 
 JUEJIN_RELEVANT_RE = re.compile(
-    r"\b(AI\s*Infra|CUDA|Triton|CUTLASS|(?-i:CuTe)|GPU|Kernel|vLLM|SGLang|FlashAttention|FlashInfer|"
-    r"TensorRT|llama\.cpp|Agent|MCP|LLM|MoE|NCCL|DeepSeek|Blackwell|B200|H100|FP8|FP4|Nsight)\b|"
-    r"算子|大模型推理|推理优化|显存优化|量化推理|投机解码|国产算力|国产芯片|昇腾|沙箱|"
-    r"(AI|大模型|推理|算子|CUDA|Agent|后端|C\+\+).{0,10}(实习|面经|秋招|春招|校招)",
+    r"\b(AI\s*Infra|AI\s*Runtime|Agent\s*Runtime|Inference\s*Runtime|AI\s*Systems|"
+    r"CUDA|Triton|CUTLASS|(?-i:CuTe)|GPU|Kernel|vLLM|SGLang|FlashAttention|FlashInfer|"
+    r"TensorRT|llama\.cpp|LMCache|Mooncake|Dynamo|E2B|Firecracker|MicroVM|Sandbox|Orchestrat|"
+    r"Agent|MCP|LLM|MoE|NCCL|DeepSeek|Blackwell|B200|H100|FP8|FP4|Nsight|KV\s*Cache|Benchmark)\b|"
+    r"算子|大模型推理|推理优化|推理引擎|显存优化|量化推理|投机解码|国产算力|国产芯片|昇腾|沙箱|"
+    r"运行时|资源调度|多智能体|并发执行|性能归因|"
+    r"(AI|大模型|推理|算子|CUDA|Agent|后端|C\+\+|系统).{0,10}(实习|面经|秋招|春招|校招)",
     re.I,
 )
 JUEJIN_OVERSEAS_RE = re.compile(r"\b(USA|Bay Area|Silicon Valley|H1B|OPT|New Grad)\b|北美实习|硅谷面试|海外岗", re.I)
@@ -28,6 +31,7 @@ JUEJIN_OVERSEAS_RE = re.compile(r"\b(USA|Bay Area|Silicon Valley|H1B|OPT|New Gra
 DEFAULT_JUEJIN_QUERIES: list[str] = [
     "CUDA",
     "vLLM",
+    "Agent Runtime",
     "AI Infra 实习",
     "大模型 推理 面经",
 ]

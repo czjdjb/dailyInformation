@@ -19,11 +19,14 @@ SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 
 # 强相关领域过滤（GPU Kernel / CUDA / Triton / 推理引擎 / AI Infra / Agent Infra）
 CAREER_INFRA_RE = re.compile(
-    r"\b(AI\s*Infra|CUDA|Triton|CUTLASS|(?-i:CuTe)|PTX|GPU|Kernel|vLLM|SGLang|FlashAttention|FlashInfer|"
-    r"TensorRT|llama\.cpp|Megatron|DeepSpeed|FSDP|NCCL|RDMA|MLIR|LLVM|Compiler|Agent|MCP|LLM|MLLM|MoE|"
-    r"KV\s*Cache|KV\s*Router|PD\s*分离|rLLM|FP8|FP4|INT4|Diffusion|AIGC|RSI)\b|"
+    r"\b(AI\s*Infra|AI\s*Runtime|Agent\s*Runtime|Inference\s*Runtime|AI\s*Systems|"
+    r"CUDA|Triton|CUTLASS|(?-i:CuTe)|PTX|GPU|Kernel|vLLM|SGLang|FlashAttention|FlashInfer|"
+    r"TensorRT|llama\.cpp|Megatron|DeepSpeed|FSDP|NCCL|RDMA|MLIR|LLVM|Compiler|"
+    r"Agent|MCP|Sandbox|MicroVM|Orchestrat|Scheduler|Scheduling|Ray|SkyPilot|"
+    r"LLM|MLLM|MoE|KV\s*Cache|KV\s*Router|PD\s*分离|rLLM|FP8|FP4|INT4|Diffusion|AIGC|RSI|Benchmark)\b|"
     r"推理引擎|推理框架|推理加速|推理优化|推理系统|算子|显存|量化|投机解码|大模型训练|训练系统|训练框架|"
-    r"分布式训练|高性能计算|异构计算|异构硬件|国产卡|国产算力|昇腾|智能体|沙箱|模型压缩|基础设施",
+    r"分布式训练|高性能计算|异构计算|异构硬件|国产卡|国产算力|昇腾|智能体|多智能体|沙箱|运行时|"
+    r"资源调度|调度系统|并发调度|上下文管理|模型压缩|性能优化|性能分析|基础设施",
     re.I,
 )
 
@@ -437,7 +440,7 @@ DEFAULT_PORTALS: list[str] = [
     "tencent_careers",
     "meituan_campus",
 ]
-DEFAULT_JOB_KEYWORDS: list[str] = ["CUDA", "推理", "算子"]
+DEFAULT_JOB_KEYWORDS: list[str] = ["CUDA", "推理", "算子", "Agent", "调度"]
 
 
 class CnOfficialJobsAdapter(SourceAdapter):

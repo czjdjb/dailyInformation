@@ -16,9 +16,9 @@ from .base import RunContext, SourceAdapter
 
 SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 V2EX_RELEVANT_RE = re.compile(
-    r"\b(AI\s*Infra|CUDA|Triton|GPU|Kernel|vLLM|SGLang|FlashAttention|CUTLASS|TensorRT|llama\.cpp|"
-    r"Agent|MCP|LLM|PyTorch|RL|MoE|NCCL|C\+\+|HPC)\b|"
-    r"大模型|推理|算子|显卡|实习|面经|校招|秋招|春招|算法岗|基础设施|高性能计算|国产芯片|昇腾",
+    r"\b(AI\s*Infra|AI\s*Runtime|Agent\s*Runtime|AI\s*Systems|CUDA|Triton|GPU|Kernel|vLLM|SGLang|"
+    r"FlashAttention|CUTLASS|TensorRT|llama\.cpp|Agent|MCP|Sandbox|MicroVM|LLM|PyTorch|RL|MoE|NCCL|C\+\+|HPC|Ray|K8s)\b|"
+    r"大模型|推理|算子|显卡|运行时|资源调度|沙箱|多智能体|实习|面经|校招|秋招|春招|算法岗|基础设施|高性能计算|国产芯片|昇腾",
     re.I,
 )
 V2EX_OVERSEAS_RE = re.compile(r"\b(remote\s*US|USA|Singapore|Japan|Europe|H1B|OPT|海外岗)\b|肉身出海|赴日|新加坡岗", re.I)

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": 2,
+  "revision": 3,
   "language": "zh",
   "timezone": "Asia/Shanghai",
   "daily_limit": 12,
@@ -14,20 +14,83 @@
       "enabled": true,
       "mode": "broad",
       "priority": 5,
-      "terms": ["AI Infra", "CUDA", "Triton", "GPU Kernel", "推理优化", "Agent Infra"],
-      "angles": ["实习 面经", "一面 挂", "投递 零面试", "简历 求评价", "招聘 HC", "Offer 对比"],
-      "regions": ["仅中国大陆"],
-      "sources": ["小红书", "牛客", "脉脉", "知乎", "V2EX", "企业招聘官网"]
+      "terms": [
+        "AI Infra",
+        "AI Runtime",
+        "Agent Runtime",
+        "Agent Infra",
+        "推理优化",
+        "资源调度",
+        "CUDA",
+        "Triton",
+        "GPU Kernel"
+      ],
+      "angles": [
+        "实习 面经",
+        "一面 挂",
+        "投递 零面试",
+        "简历 求评价",
+        "招聘 HC",
+        "Offer 对比"
+      ],
+      "regions": [
+        "仅中国大陆"
+      ],
+      "sources": [
+        "小红书",
+        "牛客",
+        "脉脉",
+        "知乎",
+        "V2EX",
+        "稀土掘金",
+        "企业招聘官网"
+      ]
     },
     "frontier": {
       "label": "技术前沿",
       "enabled": true,
       "mode": "broad",
       "priority": 4,
-      "terms": ["GPU Kernel", "CUDA", "Triton", "vLLM", "SGLang", "FlashAttention", "Agent Infra"],
-      "angles": ["性能实测", "论文", "实现细节", "benchmark", "release", "postmortem"],
+      "terms": [
+        "AI Runtime",
+        "Agent Runtime",
+        "Agent Infra",
+        "GPU Scheduling",
+        "KV Cache",
+        "vLLM",
+        "SGLang",
+        "CUDA",
+        "Triton",
+        "GPU Kernel",
+        "FlashAttention"
+      ],
+      "angles": [
+        "性能实测",
+        "性能归因",
+        "benchmark",
+        "系统架构",
+        "调度机制",
+        "论文",
+        "实现细节",
+        "release",
+        "postmortem"
+      ],
       "regions": [],
-      "sources": ["GitHub", "arXiv", "官方工程博客", "GPU MODE"]
+      "sources": [
+        "GPU MODE",
+        "GitHub",
+        "作者博客",
+        "官方工程博客",
+        "arXiv",
+        "Hugging Face",
+        "知乎",
+        "Bilibili",
+        "稀土掘金",
+        "YouTube",
+        "Hacker News",
+        "Google News",
+        "Reddit"
+      ]
     }
   },
   "exclude": [],

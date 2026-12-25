@@ -971,6 +971,22 @@ class Stage1AcceptanceTests(unittest.TestCase):
         self.assertIn("MLA 与稀疏注意力", tags)
         self.assertIn("CUTLASS/CuTe/TMA", tags)
 
+        runtime_item = CollectedItem(
+            source_key="github:runtime_topic_test_02",
+            platform="github",
+            post_id="runtime_topic_test_02",
+            title="Agent Runtime Firecracker MicroVM 沙箱与 Multi-Agent 模型路由调度",
+            canonical_url="https://github.com/e2b-dev/e2b/releases/tag/v1.0",
+            captured_at="2026-12-25T19:30:00+08:00",
+            text="结合 LMCache KV Offload、GPU Scheduling 与 P99 尾延迟性能归因 Benchmark。",
+        )
+        rtags = extract_topic_tags(runtime_item, topics_path=topics_file)
+        self.assertIn("Agent Runtime 与执行沙箱", rtags)
+        self.assertIn("Multi-Agent 编排与路由调度", rtags)
+        self.assertIn("Inference Runtime 与 KV 调度", rtags)
+        self.assertIn("GPU 调度与算力资源管理", rtags)
+        self.assertIn("性能归因与系统 Benchmark", rtags)
+
     # 验收 13：作者追踪池 CLI 与伯乐式本地作者画像
     def test_13_author_watch_cli_and_review(self) -> None:
         local_cfg = self.sandbox_root / "settings_cli.json"

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <opml version="2.0">
   <head>
-    <title>个人情报系统黄金公开科技源（已实测 100% 连通，0 API Key）</title>
+    <title>个人情报系统黄金公开科技源（34 源实测 100% 连通，0 API Key）</title>
   </head>
   <body>
     <outline text="核心推理与算子框架 Releases（直通不过滤）" title="frontier">
@@ -16,6 +16,22 @@
       <outline type="rss" text="DeepEP Releases" title="DeepEP Releases" xmlUrl="https://github.com/deepseek-ai/DeepEP/releases.atom" htmlUrl="https://github.com/deepseek-ai/DeepEP/releases" category="frontier" filterMode="all" />
       <outline type="rss" text="DeepGEMM Releases" title="DeepGEMM Releases" xmlUrl="https://github.com/deepseek-ai/DeepGEMM/releases.atom" htmlUrl="https://github.com/deepseek-ai/DeepGEMM/releases" category="frontier" filterMode="all" />
     </outline>
+    <outline text="AI Runtime、KV 管理与分布式调度 Releases（直通不过滤）" title="frontier">
+      <outline type="rss" text="NVIDIA Dynamo Releases" title="NVIDIA Dynamo Releases" xmlUrl="https://github.com/ai-dynamo/dynamo/releases.atom" htmlUrl="https://github.com/ai-dynamo/dynamo/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="LMCache Releases" title="LMCache Releases" xmlUrl="https://github.com/LMCache/LMCache/releases.atom" htmlUrl="https://github.com/LMCache/LMCache/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="Mooncake Releases" title="Mooncake Releases" xmlUrl="https://github.com/kvcache-ai/Mooncake/releases.atom" htmlUrl="https://github.com/kvcache-ai/Mooncake/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="vLLM AIBrix Releases" title="vLLM AIBrix Releases" xmlUrl="https://github.com/vllm-project/aibrix/releases.atom" htmlUrl="https://github.com/vllm-project/aibrix/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="Ray Releases" title="Ray Releases" xmlUrl="https://github.com/ray-project/ray/releases.atom" htmlUrl="https://github.com/ray-project/ray/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="SkyPilot Releases" title="SkyPilot Releases" xmlUrl="https://github.com/skypilot-org/skypilot/releases.atom" htmlUrl="https://github.com/skypilot-org/skypilot/releases" category="frontier" filterMode="all" />
+    </outline>
+    <outline text="Agent Runtime、沙箱隔离与协议生命周期 Releases（直通不过滤）" title="frontier">
+      <outline type="rss" text="E2B Sandbox Releases" title="E2B Sandbox Releases" xmlUrl="https://github.com/e2b-dev/e2b/releases.atom" htmlUrl="https://github.com/e2b-dev/e2b/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="Firecracker MicroVM Releases" title="Firecracker MicroVM Releases" xmlUrl="https://github.com/firecracker-microvm/firecracker/releases.atom" htmlUrl="https://github.com/firecracker-microvm/firecracker/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="OpenHands Runtime Releases" title="OpenHands Runtime Releases" xmlUrl="https://github.com/OpenHands/OpenHands/releases.atom" htmlUrl="https://github.com/OpenHands/OpenHands/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="MCP Python SDK Releases" title="MCP Python SDK Releases" xmlUrl="https://github.com/modelcontextprotocol/python-sdk/releases.atom" htmlUrl="https://github.com/modelcontextprotocol/python-sdk/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="Claude Agent SDK Releases" title="Claude Agent SDK Releases" xmlUrl="https://github.com/anthropics/claude-agent-sdk-python/releases.atom" htmlUrl="https://github.com/anthropics/claude-agent-sdk-python/releases" category="frontier" filterMode="all" />
+      <outline type="rss" text="OpenAI Agents SDK Releases" title="OpenAI Agents SDK Releases" xmlUrl="https://github.com/openai/openai-agents-python/releases.atom" htmlUrl="https://github.com/openai/openai-agents-python/releases" category="frontier" filterMode="all" />
+    </outline>
     <outline text="一线工程博客与深度评论（本地关键词精准过滤）" title="frontier">
       <outline type="rss" text="NVIDIA Developer Blog" title="NVIDIA Developer Blog" xmlUrl="https://developer.nvidia.com/blog/feed/" htmlUrl="https://developer.nvidia.com/blog/" category="frontier" filterMode="keyword" />
       <outline type="rss" text="PyTorch Blog" title="PyTorch Blog" xmlUrl="https://pytorch.org/blog/feed/" htmlUrl="https://pytorch.org/blog/" category="frontier" filterMode="keyword" />
@@ -24,7 +40,7 @@
       <outline type="rss" text="Interconnects" title="Interconnects" xmlUrl="https://www.interconnects.ai/feed" htmlUrl="https://www.interconnects.ai/" category="frontier" filterMode="keyword" />
       <outline type="rss" text="OpenAI News" title="OpenAI News" xmlUrl="https://openai.com/news/rss.xml" htmlUrl="https://openai.com/news/" category="frontier" filterMode="keyword" />
     </outline>
-    <outline text="学术前沿（本地强关键词过滤，只留推理/算子/系统）" title="frontier">
+    <outline text="学术前沿（本地强关键词过滤，只留推理/算子/运行时/系统）" title="frontier">
       <outline type="rss" text="arXiv cs.DC" title="arXiv cs.DC" xmlUrl="https://rss.arxiv.org/rss/cs.DC" htmlUrl="https://arxiv.org/list/cs.DC/recent" category="frontier" filterMode="keyword" />
       <outline type="rss" text="arXiv cs.PF" title="arXiv cs.PF" xmlUrl="https://rss.arxiv.org/rss/cs.PF" htmlUrl="https://arxiv.org/list/cs.PF/recent" category="frontier" filterMode="keyword" />
     </outline>

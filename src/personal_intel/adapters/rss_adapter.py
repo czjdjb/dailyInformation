@@ -24,12 +24,15 @@ DC_NS = "{http://purl.org/dc/elements/1.1/}"
 # 综合博客/arXiv/中文科技源强相关过滤（防止无关论文、航天/消费数码或通用新闻灌水）
 FRONTIER_KEYWORD_RE = re.compile(
     r"\b(GPU|CUDA|Triton|CUTLASS|(?-i:CuTe)|PTX|vLLM|SGLang|FlashAttention|FlashInfer|TensorRT|llama\.cpp|"
-    r"kernel|inference|serving|KV\s*cache|PagedAttention|RadixAttention|speculative|quantization|FP8|FP4|"
-    r"MoE|(?-i:MLA)|NCCL|NVLink|RDMA|Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|RL\s*infra|"
+    r"LMCache|Mooncake|Dynamo|AIBrix|SkyPilot|Firecracker|MicroVM|E2B|OpenHands|Daytona|"
+    r"Agent\s*Runtime|AI\s*Runtime|Inference\s*Runtime|AI\s*Systems|Multi-?Agent|Orchestrat|Model\s*Routing|"
+    r"GPU\s*Schedul|KV\s*cache|KV\s*offload|PagedAttention|RadixAttention|Continuous\s*Batching|"
+    r"kernel|inference|serving|speculative|quantization|FP8|FP4|MoE|(?-i:MLA)|NCCL|NVLink|RDMA|"
+    r"Blackwell|Hopper|B200|H100|TMA|WGMMA|Nsight|Agent|MCP|sandbox|LLM|RL\s*infra|Ray\s*Serve|"
     r"prefill|decode|throughput|latency|parallelism|compiler|MLIR|torch\.compile|DeepSeek|DFlash|AI\s*Infra|"
-    r"MiniMax|Qwen|Kimi|GLM)\b|"
-    r"算子|大模型推理|推理框架|推理优化|显存|量化|投机解码|内核|算力集群|国产算力|国产芯片|昇腾|英伟达|"
-    r"强化学习|沙箱|智能体|AI基础设施|架构优化",
+    r"MiniMax|Qwen|Kimi|GLM|benchmark|profiling|Roofline)\b|"
+    r"算子|大模型推理|推理框架|推理优化|推理引擎|显存|量化|投机解码|内核|算力集群|国产算力|国产芯片|昇腾|英伟达|"
+    r"强化学习|沙箱|智能体|多智能体|运行时|资源调度|并发调度|内存回收|性能归因|AI基础设施|架构优化",
     re.I,
 )
 

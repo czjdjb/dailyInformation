@@ -35,7 +35,11 @@ CAREER_HINTS = re.compile(
     re.I,
 )
 FRONTIER_HINTS = re.compile(
-    r"vLLM|SGLang|FlashAttention|Triton|CUDA|PTX|CUTLASS|(?-i:\bCuTe\b)|GPU MODE|benchmark|release|v\d+\.\d+|arxiv|paper|kernel|quantization|FP8|FP4|WGMMA|TMA|Agent Infra|MCP|Nsight|PagedAttention|RadixAttention|Speculative|DeepEP|MoE|(?-i:\bMLA\b)|postmortem|推理优化|大模型推理|算子|显存优化|投机解码|量化|论文|开源|实测|源码",
+    r"vLLM|SGLang|FlashAttention|Triton|CUDA|PTX|CUTLASS|(?-i:\bCuTe\b)|GPU MODE|benchmark|release|v\d+\.\d+|arxiv|paper|kernel|quantization|FP8|FP4|WGMMA|TMA|"
+    r"Agent\s*Infra|Agent\s*Runtime|AI\s*Runtime|Inference\s*Runtime|AI\s*Systems|GPU\s*Schedul|KV\s*Cache|KV\s*Offload|"
+    r"LMCache|Mooncake|Dynamo|AIBrix|SkyPilot|E2B|Firecracker|MicroVM|OpenHands|Sandbox|Orchestrat|Model\s*Routing|"
+    r"MCP|Nsight|PagedAttention|RadixAttention|Continuous\s*Batching|Speculative|DeepEP|MoE|(?-i:\bMLA\b)|postmortem|profiling|Roofline|"
+    r"推理优化|大模型推理|算子|显存优化|投机解码|量化|论文|开源|实测|源码|运行时|资源调度|并发执行|多智能体|沙箱|性能归因|内存回收",
     re.I,
 )
 LIFESTYLE_NOISE_HINTS = re.compile(
@@ -56,7 +60,7 @@ TOPIC_TAG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("投机解码", re.compile(r"投机解码|Speculative\s*Decoding|EAGLE|Medusa|MTP", re.I)),
     ("Nsight 与性能分析", re.compile(r"\bNsight\b|\bNCU\b|\bNSYS\b|Roofline|瓶颈定位|profiling", re.I)),
     ("通信与并行(NCCL/EP/PD)", re.compile(r"\bNCCL\b|NVSHMEM|DeepEP|PD分离|Prefill.?Decode|张量并行|专家并行|MoE", re.I)),
-    ("Agent Infra 与工程", re.compile(r"Agent\s*Infra|\bMCP\b|沙箱|Context\s*Engineering|Tool\s*Use|Coding\s*Agent|Harness", re.I)),
+    ("Agent Infra 与工程", re.compile(r"Agent\s*Infra|Agent\s*Runtime|AI\s*Runtime|\bMCP\b|沙箱|Sandbox|MicroVM|Firecracker|E2B|OpenHands|Context\s*Engineering|Tool\s*Use|Coding\s*Agent|Harness|Orchestrat", re.I)),
     ("AI Infra 实习面经", re.compile(r"(AI\s*Infra|推理|算子|CUDA|Kernel).{0,16}(面经|一面|二面|实习|挂|拒)|面经.{0,16}(CUDA|Triton|vLLM|推理)", re.I)),
     ("招聘 HC 与开奖动态", re.compile(r"(招聘\s*HC|\bHC\b|缩招|扩招|开奖|总包|Offer\s*对比|泡池子|零面试|简历挂)", re.I)),
     ("手写算子考点", re.compile(r"(手写|现场写).{0,12}(CUDA|Triton|softmax|GEMM|reduce|算子|FlashAttention)", re.I)),

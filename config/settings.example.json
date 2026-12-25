@@ -33,7 +33,7 @@
       "tencent_careers",
       "meituan_campus"
     ],
-    "keywords": ["CUDA", "推理", "算子"],
+    "keywords": ["CUDA", "推理", "算子", "Agent", "调度"],
     "timeout_seconds": 12,
     "max_age_days": 90,
     "intern_campus_only": true,
@@ -44,6 +44,7 @@
     "queries": [
       "CUDA",
       "vLLM",
+      "Agent Runtime",
       "AI Infra 实习",
       "大模型 推理 面经"
     ],
@@ -56,10 +57,10 @@
     "queries": [
       "CUDA",
       "vLLM",
-      "SGLang",
-      "Triton",
-      "GPU kernel",
-      "Agent sandbox"
+      "Agent runtime",
+      "Agent sandbox",
+      "KV cache",
+      "GPU scheduling"
     ],
     "timeout_seconds": 12,
     "lookback_hours": 72,

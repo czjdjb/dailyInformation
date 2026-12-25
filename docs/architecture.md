@@ -19,14 +19,14 @@
    - 只读对接 `D:\chatgpt\local-tools\personal-intel\profile.json`（`profile.py effective`）。
    - 记录每个信源的成功率、新增率、重复率（`health` CLI），以及伯乐式本地作者画像（`author-review` CLI）。
 2. **多平台公开只读 + 双站采集层（Horizon + TrendRadar + RSSHub 协议 + B 站只读 + 双站 1.7.3）**：
-   - **并发 OPML/RSS/Atom（`RssOpmlAdapter`）**：22 个实测连通公开源（10 个推理/算子框架 Releases 直通、6 个一线工程博客、2 个 arXiv、4 个 TrendRadar 中文科技热点 RSS：量子位/InfoQ/OSCHINA/IT之家），原生支持 `rsshub://` 协议前缀（未配置 `rsshub_base_url` 时 0 内存自动跳过）。
+   - **并发 OPML/RSS/Atom（`RssOpmlAdapter`）**：34 个实测连通公开源（10 个推理/算子框架 Releases 直通、6 个 AI Runtime/KV 调度与分布式集群 Releases：NVIDIA Dynamo/LMCache/Mooncake/AIBrix/Ray/SkyPilot、6 个 Agent Runtime/沙箱与协议 Releases：E2B/Firecracker/OpenHands/MCP SDK/Claude Agent SDK/OpenAI Agents SDK、6 个一线工程博客、2 个 arXiv、4 个中文科技热点 RSS：量子位/InfoQ/OSCHINA/IT之家），原生支持 `rsshub://` 协议前缀（未配置 `rsshub_base_url` 时 0 内存自动跳过）。
    - **Horizon 多平台扩展**：`HackerNewsAdapter`（Algolia 公开 JSON）、`GoogleNewsRssAdapter`（中英双语 RSS 检索）、`RedditPublicAdapter`（仅技术前沿、默认禁用防代理出口 403/429，支持原生 JSON 或 `rsshub://`）。
    - **TrendRadar 趋势扩展**：`GitHubTrendingAdapter`（每日综合/Python/C++ + 每周 CUDA 榜，关键词过滤防灌水）。
    - **国内官方校招/实习直采（`CnOfficialJobsAdapter`）**：纯标准库 HTTP JSON 直连 4 家实测免登录官方招聘官网（小红书练习生/2027 校招、快手留用实习、腾讯 `join.qq.com` 校招 + `careers.tencent.com`、美团北斗实习），0 登录、0 Cookie、0 中介广告，默认仅保留国内实习/校招 AI Infra 与算子岗，且不同官方 JD 绝不被聚簇误合并。
    - **国内社区免登录只读**：`JuejinPublicAdapter`（稀土掘金按最新发布排序抓取国内面经与 CUDA/vLLM 实战）、`V2exPublicAdapter`（`jobs`/`programmer`/`career` 三节点）与 `BilibiliPublicAdapter`（免登录公开热门与科技/知识区 `newlist`，遇风控 `code=-352` 立即优雅阻断，0 浏览器、0 Cookie、0 写入）。
    - **双站最小化只读助手 1.7.3（`SocialMcpAdapter`）**：保留小红书与知乎已验证安全的只读最小化浏览器方案（发现页推荐流漏斗 + 搜索补盲 + 评论预览），不引入带写入能力的 `OpenCLI`。
 3. **清洗与规则初筛层**：
-   - 纯本地 0 模型消耗，按 `platform:post_id` 去重、分 `career`（严格仅中国大陆）/`frontier`（全球中英文）、初标推广证据并从 `config/topics.example.json` 热加载 22 类细分话题词典。
+   - 纯本地 0 模型消耗，按 `platform:post_id` 去重、分 `career`（严格仅中国大陆）/`frontier`（全球中英文）、初标推广证据并从 `config/topics.example.json` 热加载 25 类 AI Systems（Inference Runtime + Agent Runtime + Scheduling + Performance Attribution）细分话题词典。
 4. **跨源聚簇排序与反馈学习层（Tech News Digest + NewsBlur + TrendRadar 跨天去重）**：
    - **`ranking.py`**：纯 Python 确定性综合评分（时效指数衰减、社区热度、首次/久违新颖度、跨源多平台交叉印证聚簇加分、跨天已见降权、作者观察池权重）。
    - **红线保护**：国内就业线两位不同作者的独立面经绝不误合并。

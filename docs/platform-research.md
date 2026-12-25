@@ -2,13 +2,15 @@
 
 实测日期：2026-12-25（本机 Windows 环境，纯标准库只读探测，0 模型消耗，0 付费 API，0 常驻后台）。
 
-## 一、黄金公开 RSS / Atom 信源（22 个全部实测 200 OK）
+## 一、黄金公开 RSS / Atom 信源（34 个全部实测 200 OK）
 
 | 分组 | 信源 | 协议与模式 | 实测耗时 | 备注 |
 |---|---|---|---|---|
 | 框架 Releases（10） | vLLM / SGLang / FlashAttention / FlashInfer / Triton / CUTLASS / TensorRT-LLM / llama.cpp / DeepEP / DeepGEMM | GitHub Atom（直通） | 0.79s–4.91s | 4MB 读取上限，完整覆盖最新 Release |
+| AI Runtime 与调度（6） | NVIDIA Dynamo / LMCache / Mooncake / vLLM AIBrix / Ray / SkyPilot | GitHub Atom（直通） | 0.82s–1.92s | 覆盖分布式推理运行时、KV Offload/Reuse 与 GPU 集群调度 |
+| Agent Runtime 与沙箱（6） | E2B Sandbox / Firecracker MicroVM / OpenHands / MCP Python SDK / Claude Agent SDK / OpenAI Agents SDK | GitHub Atom（直通） | 0.60s–1.22s | 覆盖 MicroVM 执行隔离、会话/工具生命周期与多 Agent 编排 |
 | 一线工程博客（6） | NVIDIA Developer / PyTorch / Hugging Face / Simon Willison / Interconnects / OpenAI News | RSS / Atom（关键词过滤） | 0.57s–3.54s | 本地强关键词过滤防灌水 |
-| 学术前沿（2） | arXiv `cs.DC`、`cs.PF` | RSS（强关键词过滤） | 0.35s–0.48s | 只留 GPU/推理/算子/系统论文 |
+| 学术前沿（2） | arXiv `cs.DC`、`cs.PF` | RSS（强关键词过滤） | 0.35s–0.48s | 只留 GPU/推理/算子/运行时/调度论文 |
 | TrendRadar 中文科技热点（4） | 量子位 QbitAI、InfoQ 中文、OSCHINA、IT之家 | RSS（强关键词过滤） | 0.15s–0.42s | 均验证 2026-12-25 当日鲜活更新 |
 
 已剔除的失效或非 RSS 候选：`blog.vllm.ai/feed.xml`（404）、`lmsys.org/rss.xml`（404）、`anthropic.com/engineering/rss.xml`（404）、`modal.com/blog/rss.xml`（404）、`36kr.com/feed`（返回 HTML）、`jiqizhixin.com/rss`（返回 HTML）。

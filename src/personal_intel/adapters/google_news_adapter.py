@@ -23,7 +23,7 @@ SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 DEFAULT_GNEWS_SPECS: list[dict[str, str]] = [
     {
         "name": "cn_ai_infra",
-        "query": '("AI Infra" OR CUDA OR vLLM OR SGLang OR Triton OR 大模型推理 OR 国产算力) when:7d',
+        "query": '("AI Infra" OR "Agent Runtime" OR CUDA OR vLLM OR SGLang OR 大模型推理 OR 沙箱 OR 算力调度) when:7d',
         "hl": "zh-CN",
         "gl": "CN",
         "ceid": "CN:zh-Hans",
@@ -31,7 +31,7 @@ DEFAULT_GNEWS_SPECS: list[dict[str, str]] = [
     },
     {
         "name": "en_gpu_frontier",
-        "query": '("GPU kernel" OR FlashAttention OR vLLM OR SGLang OR TensorRT-LLM OR CUTLASS) when:7d',
+        "query": '("Agent Runtime" OR "GPU scheduling" OR "KV cache" OR "GPU kernel" OR FlashAttention OR vLLM OR SGLang) when:7d',
         "hl": "en-US",
         "gl": "US",
         "ceid": "US:en",
