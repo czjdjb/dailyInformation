@@ -1,4 +1,4 @@
-"""daily_social_reader 1.7.1 只读 MCP 客户端封装与安全边界强制校验。"""
+"""daily_social_reader 1.7.2 只读 MCP 客户端封装：支持首页刷流（social_feed）+ 搜索补盲漏斗模式。"""
 
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ..models import CollectedItem, SourceRunResult
-from ..rules import build_search_url, make_source_key, normalize_url
+from ..rules import build_search_url, is_feed_card_promising, make_source_key, normalize_url
 from ..safety import patch_windows_no_window_popen, silent_subprocess_kwargs
 from .base import RunContext, SourceAdapter
 
-# 只读白名单：绝不引入写操作或敏感通知读取
-ALLOWED_MCP_TOOLS = frozenset({"social_status", "social_search", "social_read"})
+# 严格只读白名单（1.7.2 新增 social_feed 刷首页推荐流）
+ALLOWED_MCP_TOOLS = frozenset({"social_status", "social_search", "social_read", "social_feed"})
 STOP_ERROR_CODES = frozenset(
     {
         "login_required",
@@ -34,6 +34,8 @@ class SocialReaderClient(Protocol):
     """抽象双站只读客户端，便于真机 MCP 与离线 mock 测试共享完全一致的校验逻辑。"""
 
     def social_status(self) -> dict[str, Any]: ...
+
+    def social_feed(self, *, site: str, limit: int = 30, scrolls: int = 3) -> dict[str, Any]: ...
 
     def social_search(self, *, site: str, keyword: str, limit: int = 10, scrolls: int = 0) -> dict[str, Any]: ...
 
@@ -65,16 +67,40 @@ def _extract_post_id(site: str, item: dict[str, Any], url: str) -> str:
     return ""
 
 
-def validate_social_status(status: dict[str, Any], expected_version: str = "1.7.1") -> tuple[bool, str | None, str]:
-    """严格核验 1.7.1 最小化独立窗口前提，任一项不符立即阻止访问网站。"""
+def _extract_author_id(site: str, item: dict[str, Any], author_url: str) -> str:
+    if item.get("author_id"):
+        return str(item["author_id"]).strip()
+    if site == "xiaohongshu" and author_url:
+        m = re.search(r"/user/profile/([0-9a-fA-F]{24})", author_url)
+        if m:
+            return m.group(1)
+    if site == "zhihu" and author_url:
+        m = re.search(r"/people/([^/?#]+)", author_url)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def validate_social_status(
+    status: dict[str, Any],
+    *,
+    expected_version: str = "1.7.2",
+    require_feed: bool = False,
+) -> tuple[bool, str | None, str]:
+    """严格核验最小化独立窗口前提，任一项不符立即阻止访问网站。"""
     err = _extract_error_code(status)
     if err:
         return False, err, f"social_status 返回错误: {err}"
     if not status.get("connected"):
         return False, "extension_disconnected", "双站扩展未连接，跳过站内访问"
     version = str(status.get("version") or "")
-    if version != expected_version:
-        return False, "version_mismatch", f"扩展版本为 {version}，要求 {expected_version}（请在 chrome://extensions 手动重载）"
+    allowed = {expected_version} if require_feed else {expected_version, "1.7.1", "1.7.2"}
+    if version not in allowed:
+        return (
+            False,
+            "version_mismatch",
+            f"扩展版本为 {version}，要求 {expected_version}（请在 chrome://extensions 手动刷新扩展）",
+        )
     if status.get("window_mode") != "dedicated_window":
         return False, "invalid_window_mode", f"window_mode={status.get('window_mode')}，拒绝回退到非独立窗口模式"
     if status.get("minimize_required") is not True:
@@ -87,7 +113,7 @@ def validate_social_status(status: dict[str, Any], expected_version: str = "1.7.
 
 
 class StdioSocialMcpClient:
-    """真机连接本机 daily_social_reader server.py 的无黑窗只读 MCP 客户端（按需启用）。"""
+    """真机连接本机 daily_social_reader server.py 的无黑窗只读 MCP 客户端。"""
 
     def __init__(self, python_exe: str | Path, server_script: str | Path) -> None:
         self.python_exe = str(python_exe)
@@ -105,7 +131,6 @@ class StdioSocialMcpClient:
         except ImportError as exc:
             return {"error": "mcp_package_missing", "detail": str(exc)}
 
-        # Windows 无黑窗子进程防护：临时包装 Popen / anyio 环境确保隐藏控制台
         env = dict(os.environ)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         params = StdioServerParameters(
@@ -113,7 +138,6 @@ class StdioSocialMcpClient:
             args=["-B", "-X", "utf8", self.server_script],
             env=env,
         )
-        # 确保任何底层子进程在 Windows 下均附加 CREATE_NO_WINDOW，彻底杜绝闪黑窗
         _ = silent_subprocess_kwargs()
         with patch_windows_no_window_popen():
             async with stdio_client(params) as (read_stream, write_stream):
@@ -136,6 +160,9 @@ class StdioSocialMcpClient:
     def social_status(self) -> dict[str, Any]:
         return self._call_tool("social_status", {})
 
+    def social_feed(self, *, site: str, limit: int = 30, scrolls: int = 3) -> dict[str, Any]:
+        return self._call_tool("social_feed", {"site": site, "limit": limit, "scrolls": scrolls})
+
     def social_search(self, *, site: str, keyword: str, limit: int = 10, scrolls: int = 0) -> dict[str, Any]:
         return self._call_tool(
             "social_search",
@@ -147,7 +174,7 @@ class StdioSocialMcpClient:
 
 
 class SocialMcpAdapter(SourceAdapter):
-    """复用 daily_social_reader 1.7.1 的受控只读适配器，严格串行与单站故障隔离。"""
+    """复用 daily_social_reader 1.7.2：首页推荐流漏斗初筛为主 + 轻量搜索补盲，只对精选读取正文与评论。"""
 
     source_kind = "social"
 
@@ -156,13 +183,21 @@ class SocialMcpAdapter(SourceAdapter):
         client: SocialReaderClient,
         *,
         sites: list[str] | None = None,
+        feed_enabled: bool = True,
+        feed_limit: int = 30,
+        feed_scrolls: int = 3,
+        search_enabled: bool = True,
         queries_by_site: dict[str, list[str]] | None = None,
-        expected_version: str = "1.7.1",
+        expected_version: str = "1.7.2",
         search_limit: int = 10,
-        read_top_n: int = 2,
+        read_top_n: int = 5,
     ) -> None:
         self._client = client
         self._sites = sites or ["xiaohongshu", "zhihu"]
+        self._feed_enabled = feed_enabled
+        self._feed_limit = feed_limit
+        self._feed_scrolls = feed_scrolls
+        self._search_enabled = search_enabled
         self._queries_by_site = queries_by_site
         self._expected_version = expected_version
         self._search_limit = search_limit
@@ -180,7 +215,6 @@ class SocialMcpAdapter(SourceAdapter):
         return [f"{t} {angle}".strip() for t in terms]
 
     def fetch(self, ctx: RunContext) -> list[SourceRunResult]:
-        # 1. 开始前严格核对 social_status
         try:
             status_resp = self._client.social_status()
         except Exception as exc:
@@ -195,7 +229,11 @@ class SocialMcpAdapter(SourceAdapter):
                 for site in self._sites
             ]
 
-        ok, err_code, reason = validate_social_status(status_resp, self._expected_version)
+        ok, err_code, reason = validate_social_status(
+            status_resp,
+            expected_version=self._expected_version,
+            require_feed=self._feed_enabled,
+        )
         if not ok:
             return [
                 SourceRunResult(
@@ -208,113 +246,157 @@ class SocialMcpAdapter(SourceAdapter):
                 for site in self._sites
             ]
 
-        # 2. 按站点串行执行，任一站遇登录/验证/最小化失败立即停该站，继续下一站
         results: list[SourceRunResult] = []
         default_queries = self._build_queries(ctx)
+
         for site in self._sites:
             t0 = time.perf_counter()
             source_id = f"social:{site}"
-            queries = (
-                self._queries_by_site.get(site, default_queries)
-                if self._queries_by_site is not None
-                else default_queries
-            )
-            if not queries:
-                results.append(
-                    SourceRunResult(
-                        source_id=source_id,
-                        platform=site,
-                        status="empty",
-                        error_detail="当日生效配置无启用搜索词",
-                    )
-                )
-                continue
-
-            site_items: list[CollectedItem] = []
+            candidates: list[tuple[str, dict[str, Any]]] = []
             seen_keys: set[str] = set()
             blocked_code: str | None = None
             blocked_detail: str | None = None
 
-            for kw in queries:
+            # 第 1 步：刷首页推荐流（主力发现高相关自然推送）
+            if self._feed_enabled:
                 try:
-                    sr = self._client.social_search(
+                    fr = self._client.social_feed(
                         site=site,
-                        keyword=kw,
-                        limit=self._search_limit,
-                        scrolls=0,
+                        limit=self._feed_limit,
+                        scrolls=self._feed_scrolls,
                     )
                 except Exception as exc:
-                    blocked_code = "search_exception"
+                    blocked_code = "feed_exception"
                     blocked_detail = str(exc)
-                    break
+                    fr = {}
 
-                err = _extract_error_code(sr)
-                if err:
-                    blocked_code = err
-                    blocked_detail = str(sr.get("detail") or sr.get("message") or err)
-                    # 登录、验证、最小化失败或接管，立刻停止该站绝不重试
-                    break
+                if not blocked_code:
+                    ferr = _extract_error_code(fr)
+                    if ferr:
+                        blocked_code = ferr
+                        blocked_detail = str(fr.get("detail") or fr.get("message") or ferr)
+                    else:
+                        for raw in fr.get("items") or []:
+                            # 漏斗初筛：无关生活帖/强广告在进详情页前直接过滤，绝不点击
+                            promising, _why = is_feed_card_promising(raw, ctx.effective_profile)
+                            if not promising:
+                                continue
+                            url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
+                            pid = _extract_post_id(site, raw, url)
+                            skey, _ = make_source_key(site, pid or None, url)
+                            if skey in seen_keys:
+                                continue
+                            seen_keys.add(skey)
+                            candidates.append(("feed", raw))
 
-                raw_items = sr.get("items") or []
-                for idx, raw in enumerate(raw_items):
-                    url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
-                    pid = _extract_post_id(site, raw, url)
-                    source_key, post_id = make_source_key(site, pid or None, url)
-                    if source_key in seen_keys:
-                        continue
-                    seen_keys.add(source_key)
-
-                    title = str(raw.get("title") or "").strip()
-                    author = str(raw.get("author") or raw.get("author_name") or "").strip()
-                    author_id = str(raw.get("author_id") or "").strip()
-                    author_url = normalize_url(str(raw.get("author_url") or ""))
-                    text = str(raw.get("text") or raw.get("excerpt") or "").strip()
-                    truncated = False
-                    comment_status: dict[str, Any] = {}
-
-                    # 仅对前 N 条按需抽读正文（不批量拉图与海量评论）
-                    if idx < self._read_top_n and url:
-                        detail = self._client.social_read(url=url)
-                        d_err = _extract_error_code(detail)
-                        if d_err in STOP_ERROR_CODES:
-                            blocked_code = d_err
-                            blocked_detail = str(detail.get("detail") or d_err)
-                            break
-                        if not d_err:
-                            text = str(detail.get("text") or text)
-                            truncated = bool(detail.get("truncated", False))
-                            author = str(detail.get("author") or author)
-                            author_id = str(detail.get("author_id") or author_id)
-                            author_url = normalize_url(str(detail.get("author_url") or author_url))
-                            if isinstance(detail.get("comment_status"), dict):
-                                comment_status = detail["comment_status"]
-
-                    site_items.append(
-                        CollectedItem(
-                            source_key=source_key,
-                            platform=site,
-                            post_id=post_id,
-                            lane="career",
-                            region="cn_mainland",
-                            title=title or "(无标题)",
-                            author=author,
-                            author_id=author_id,
-                            author_url=author_url,
-                            canonical_url=url,
-                            direct_status="unchecked",
-                            search_url=build_search_url(site, title),
-                            published_display=raw.get("published_display"),
-                            published_at=raw.get("published_at"),
-                            captured_at=ctx.captured_at,
-                            text=text,
-                            summary=text[:240],
-                            truncated=truncated,
-                            comment_status=comment_status,
-                            source_id=source_id,
+            # 第 2 步：轻量搜索补盲（若首页未被风控/登录阻断）
+            if not blocked_code and self._search_enabled:
+                queries = (
+                    self._queries_by_site.get(site, default_queries)
+                    if self._queries_by_site is not None
+                    else default_queries
+                )
+                for kw in queries:
+                    try:
+                        sr = self._client.social_search(
+                            site=site,
+                            keyword=kw,
+                            limit=self._search_limit,
+                            scrolls=0,
                         )
+                    except Exception as exc:
+                        blocked_code = "search_exception"
+                        blocked_detail = str(exc)
+                        break
+                    serr = _extract_error_code(sr)
+                    if serr:
+                        blocked_code = serr
+                        blocked_detail = str(sr.get("detail") or sr.get("message") or serr)
+                        break
+                    for raw in sr.get("items") or []:
+                        url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
+                        pid = _extract_post_id(site, raw, url)
+                        skey, _ = make_source_key(site, pid or None, url)
+                        if skey in seen_keys:
+                            continue
+                        seen_keys.add(skey)
+                        candidates.append(("search", raw))
+
+            # 第 3 步：仅对筛出的前 read_top_n 条高相关候选进入详情页读取完整正文与评论预览
+            site_items: list[CollectedItem] = []
+            read_count = 0
+            for mode_tag, raw in candidates:
+                url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
+                pid = _extract_post_id(site, raw, url)
+                source_key, post_id = make_source_key(site, pid or None, url)
+                title = str(raw.get("title") or "").strip()
+                author = str(raw.get("author") or raw.get("author_name") or "").strip()
+                author_url = normalize_url(str(raw.get("author_url") or ""))
+                author_id = _extract_author_id(site, raw, author_url)
+                text = str(raw.get("text") or raw.get("excerpt") or "").strip()
+                pub_display = raw.get("date") or raw.get("published_display")
+                truncated = False
+                comment_status: dict[str, Any] = {}
+                comments_preview: list[dict[str, Any]] = []
+
+                if not blocked_code and read_count < self._read_top_n and url:
+                    read_count += 1
+                    try:
+                        detail = self._client.social_read(url=url)
+                    except Exception as exc:
+                        detail = {"error": str(exc)}
+                    d_err = _extract_error_code(detail)
+                    if d_err in STOP_ERROR_CODES:
+                        blocked_code = d_err
+                        blocked_detail = str(detail.get("detail") or d_err)
+                    elif not d_err:
+                        title = str(detail.get("title") or title).strip()
+                        text = str(detail.get("text") or text).strip()
+                        truncated = bool(detail.get("truncated", False))
+                        author = str(detail.get("author") or author).strip()
+                        author_url = normalize_url(str(detail.get("author_url") or author_url))
+                        author_id = _extract_author_id(site, detail, author_url) or author_id
+                        pub_display = detail.get("date") or pub_display
+                        if isinstance(detail.get("comment_status"), dict):
+                            comment_status = detail["comment_status"]
+                        if isinstance(detail.get("comments"), list):
+                            comments_preview = [
+                                {
+                                    "author": str(c.get("author") or ""),
+                                    "text": str(c.get("text") or "")[:400],
+                                    "reply": bool(c.get("reply", False)),
+                                    "likes": str(c.get("likes") or ""),
+                                }
+                                for c in detail["comments"][:10]
+                                if isinstance(c, dict) and str(c.get("text") or "").strip()
+                            ]
+
+                site_items.append(
+                    CollectedItem(
+                        source_key=source_key,
+                        platform=site,
+                        post_id=post_id,
+                        lane="unclassified",
+                        region="cn_mainland",
+                        title=title or "(无标题)",
+                        author=author,
+                        author_id=author_id,
+                        author_url=author_url,
+                        canonical_url=url,
+                        direct_status="unchecked",
+                        search_url=build_search_url(site, title),
+                        published_display=str(pub_display) if pub_display else None,
+                        published_at=raw.get("published_at"),
+                        captured_at=ctx.captured_at,
+                        text=text,
+                        summary=text[:300],
+                        truncated=truncated,
+                        comment_status=comment_status,
+                        comments_preview=comments_preview,
+                        discovery_mode=mode_tag,
+                        source_id=source_id,
                     )
-                if blocked_code:
-                    break
+                )
 
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             if blocked_code:

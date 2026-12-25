@@ -1,4 +1,4 @@
-"""统一数据模型，严格对齐采集端与报告端的文件契约。"""
+"""统一数据模型，严格对齐采集端与报告端的文件契约（含评论预览与话题新旧对比）。"""
 
 from __future__ import annotations
 
@@ -28,9 +28,14 @@ class CollectedItem:
     summary: str = ""
     truncated: bool = False
     comment_status: dict[str, Any] = field(default_factory=dict)
+    comments_preview: list[dict[str, Any]] = field(default_factory=list)
     ad_signals: list[str] = field(default_factory=list)
     review_status: str = "needs_llm_review"  # clear_pass | needs_llm_review | ad_flagged
     evidence_type: str = "unknown"  # firsthand | official | repost | promo | unknown
+    discovery_mode: str = "search"  # feed | search | rss | fixture
+    topic_tags: list[str] = field(default_factory=list)
+    novelty_status: str = "unknown"  # NEW | RESURFACED | ONGOING | unknown
+    novelty_detail: str = ""
     is_original: bool = True
     is_relevant: bool = True
     is_repost: bool = False

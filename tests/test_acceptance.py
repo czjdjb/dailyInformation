@@ -19,7 +19,7 @@ from personal_intel.adapters.fixture_adapter import FixtureAdapter
 from personal_intel.adapters.rss_adapter import FeedSpec, RssOpmlAdapter, parse_feed_xml, parse_opml
 from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter
 from personal_intel.config_loader import load_effective_profile, load_settings
-from personal_intel.exporter import sync_report_directory
+from personal_intel.exporter import render_clean_daily_report, sync_report_directory
 from personal_intel.lifecycle import (
     apply_watch_evaluation,
     enroll_watch,
@@ -74,22 +74,31 @@ class _MockSocialClient:
         self,
         *,
         status_payload: dict[str, Any],
+        feed_by_site: dict[str, dict[str, Any]] | None = None,
         search_by_site: dict[str, dict[str, Any]] | None = None,
         read_by_url: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.status_payload = status_payload
+        self.feed_by_site = feed_by_site or {}
         self.search_by_site = search_by_site or {}
         self.read_by_url = read_by_url or {}
+        self.feed_calls: list[str] = []
         self.search_calls: list[tuple[str, str]] = []
+        self.read_calls: list[str] = []
 
     def social_status(self) -> dict[str, Any]:
         return dict(self.status_payload)
+
+    def social_feed(self, *, site: str, limit: int = 30, scrolls: int = 3) -> dict[str, Any]:
+        self.feed_calls.append(site)
+        return dict(self.feed_by_site.get(site, {"items": []}))
 
     def social_search(self, *, site: str, keyword: str, limit: int = 10, scrolls: int = 0) -> dict[str, Any]:
         self.search_calls.append((site, keyword))
         return dict(self.search_by_site.get(site, {"items": []}))
 
     def social_read(self, *, url: str) -> dict[str, Any]:
+        self.read_calls.append(url)
         return dict(self.read_by_url.get(url, {"text": ""}))
 
 
@@ -504,6 +513,9 @@ class Stage1AcceptanceTests(unittest.TestCase):
         social_adapter = SocialMcpAdapter(
             mock_client,
             sites=["xiaohongshu", "zhihu"],
+            feed_enabled=False,
+            search_enabled=True,
+            expected_version="1.7.1",
             queries_by_site={"xiaohongshu": ["CUDA 实习", "Triton 实习"], "zhihu": ["CUDA 实习"]},
         )
 
@@ -554,7 +566,7 @@ class Stage1AcceptanceTests(unittest.TestCase):
                 "managed_windows": 0,
             }
         )
-        old_adapter = SocialMcpAdapter(old_client, sites=["xiaohongshu"])
+        old_adapter = SocialMcpAdapter(old_client, sites=["xiaohongshu"], feed_enabled=False, expected_version="1.7.1")
         res_old = run_collection(
             settings=self.settings,
             adapters=[old_adapter],
@@ -649,6 +661,208 @@ class Stage1AcceptanceTests(unittest.TestCase):
         eff_out, _ = load_effective_profile(self.settings, run_date="2027-01-08", profile_file=temp_profile)
         self.assertFalse(eff_in["lanes"]["frontier"]["enabled"])
         self.assertTrue(eff_out["lanes"]["frontier"]["enabled"])
+
+    # 验收 8：1.7.2 刷首页推荐流漏斗初筛 + 只对高相关帖子读正文与评论预览
+    def test_08_social_feed_funnel_and_comments_preview(self) -> None:
+        mock_client = _MockSocialClient(
+            status_payload={
+                "connected": True,
+                "version": "1.7.2",
+                "window_mode": "dedicated_window",
+                "minimize_required": True,
+                "busy": False,
+                "managed_windows": 0,
+            },
+            feed_by_site={
+                "xiaohongshu": {
+                    "items": [
+                        {
+                            "post_id": "aaaa00000000000000000001",
+                            "title": "北京周末探店穿搭分享，甜品太好吃了",
+                            "author": "生活博主",
+                            "url": "https://www.xiaohongshu.com/explore/aaaa00000000000000000001",
+                        },
+                        {
+                            "post_id": "aaaa00000000000000000002",
+                            "title": "CUDA 保offer训练营原价9980限时优惠价扫码报名",
+                            "author": "卖课号",
+                            "url": "https://www.xiaohongshu.com/explore/aaaa00000000000000000002",
+                        },
+                        {
+                            "post_id": "aaaa00000000000000000003",
+                            "title": "字节推理组暑期实习一面复盘：手写 Triton softmax 与 PagedAttention",
+                            "author": "普通求职者",
+                            "author_url": "https://www.xiaohongshu.com/user/profile/bbbb00000000000000000003",
+                            "url": "https://www.xiaohongshu.com/explore/aaaa00000000000000000003",
+                        },
+                    ]
+                }
+            },
+            read_by_url={
+                "https://www.xiaohongshu.com/explore/aaaa00000000000000000003": {
+                    "title": "字节推理组暑期实习一面复盘：手写 Triton softmax 与 PagedAttention",
+                    "text": "北京字节暑期实习一面问了 Triton softmax mask 边界和 PagedAttention 显存池管理。",
+                    "author": "普通求职者",
+                    "truncated": False,
+                    "comments": [
+                        {"author": "路人A", "text": "同部门二面还追问了 Blackwell TMA 与 warp specialization", "reply": False},
+                        {"author": "普通求职者", "text": "感谢补充，确实看到有人被问到 TMA", "reply": True},
+                    ],
+                    "comment_status": {"reported": 12, "loaded": 2, "returned": 2, "stop_reason": "preview"},
+                }
+            },
+        )
+        adapter = SocialMcpAdapter(
+            mock_client,
+            sites=["xiaohongshu"],
+            feed_enabled=True,
+            search_enabled=False,
+            expected_version="1.7.2",
+            read_top_n=5,
+        )
+        normal_mem = MemoryStatus(memory_load_pct=70.0, total_phys_mb=16384.0, avail_phys_mb=4500.0)
+        res = run_collection(
+            settings=self.settings,
+            adapters=[adapter],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+        )
+        self.assertEqual(res["overall_status"], "ok")
+        self.assertEqual(res["total_items_in_day"], 1)
+        # 生活帖和强广告在漏斗层直接过滤，绝不触发 social_read
+        self.assertEqual(
+            mock_client.read_calls,
+            ["https://www.xiaohongshu.com/explore/aaaa00000000000000000003"],
+        )
+        with IntelStore(self.db_path) as store:
+            stored = store.get_post("xiaohongshu:aaaa00000000000000000003")
+            assert stored is not None
+            self.assertEqual(stored.discovery_mode, "feed")
+            self.assertEqual(len(stored.comments_preview), 2)
+            self.assertIn("TMA", stored.comments_preview[0]["text"])
+
+        # 未升级到 1.7.2 时启用 feed 必须立刻阻断
+        old_171 = _MockSocialClient(
+            status_payload={
+                "connected": True,
+                "version": "1.7.1",
+                "window_mode": "dedicated_window",
+                "minimize_required": True,
+                "busy": False,
+                "managed_windows": 0,
+            }
+        )
+        blocked_adapter = SocialMcpAdapter(old_171, sites=["xiaohongshu"], feed_enabled=True, expected_version="1.7.2")
+        res_blocked = run_collection(
+            settings=self.settings,
+            adapters=[blocked_adapter],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+        )
+        self.assertEqual(res_blocked["overall_status"], "blocked")
+        self.assertEqual(len(old_171.feed_calls), 0)
+
+    # 验收 9：话题记忆库新旧对比（首次发现 NEW / 沉寂 >= 30 天久违重提 RESURFACED / 近期高频 ONGOING）
+    def test_09_topic_memory_new_and_resurfaced(self) -> None:
+        with IntelStore(self.db_path) as store:
+            # 预设两条历史记录：一个 45 天前出现过，一个 3 天前出现过
+            store.seed_topic_memory(
+                topic_tag="投机解码",
+                first_seen_date="2026-10-01",
+                last_seen_date="2026-11-10",
+                mention_count=2,
+                last_source_key="zhihu:old_01",
+                sample_title="早期投机解码实测",
+            )
+            store.seed_topic_memory(
+                topic_tag="vLLM 与 PagedAttention",
+                first_seen_date="2026-12-01",
+                last_seen_date="2026-12-22",
+                mention_count=5,
+                last_source_key="zhihu:recent_01",
+                sample_title="vLLM 日常更新",
+            )
+
+            item_resurfaced = CollectedItem(
+                source_key="zhihu:new_spec_01",
+                platform="zhihu",
+                post_id="new_spec_01",
+                lane="frontier",
+                region="cn_mainland",
+                title="EAGLE 投机解码最新实测回归",
+                canonical_url="https://zhuanlan.zhihu.com/p/new_spec_01",
+                captured_at="2026-12-25T10:00:00+08:00",
+                topic_tags=["投机解码"],
+                review_status="clear_pass",
+            )
+            st1, det1 = store.evaluate_and_update_novelty(item_resurfaced, run_date="2026-12-25", resurface_gap_days=30)
+            self.assertEqual(st1, "RESURFACED")
+            self.assertIn("45 天", det1)
+
+            item_new = CollectedItem(
+                source_key="zhihu:new_tma_01",
+                platform="zhihu",
+                post_id="new_tma_01",
+                lane="frontier",
+                region="cn_mainland",
+                title="Blackwell TMA 异步搬运实测",
+                canonical_url="https://zhuanlan.zhihu.com/p/new_tma_01",
+                captured_at="2026-12-25T10:05:00+08:00",
+                topic_tags=["CUTLASS/CuTe/TMA"],
+                review_status="clear_pass",
+            )
+            st2, det2 = store.evaluate_and_update_novelty(item_new, run_date="2026-12-25", resurface_gap_days=30)
+            self.assertEqual(st2, "NEW")
+            self.assertIn("CUTLASS/CuTe/TMA", det2)
+
+            item_ongoing = CollectedItem(
+                source_key="zhihu:ongoing_vllm_01",
+                platform="zhihu",
+                post_id="ongoing_vllm_01",
+                lane="frontier",
+                region="cn_mainland",
+                title="vLLM PagedAttention 常规排查",
+                canonical_url="https://zhuanlan.zhihu.com/p/ongoing_vllm_01",
+                captured_at="2026-12-25T10:10:00+08:00",
+                topic_tags=["vLLM 与 PagedAttention"],
+                review_status="clear_pass",
+            )
+            st3, _ = store.evaluate_and_update_novelty(item_ongoing, run_date="2026-12-25", resurface_gap_days=30)
+            self.assertEqual(st3, "ONGOING")
+
+    # 验收 10：仅国内就业过滤 + 清爽版日报格式（开头只留日期，不含海外实习及第 4/5 节）
+    def test_10_domestic_only_and_clean_daily_report(self) -> None:
+        pub = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="public")
+        soc = FixtureAdapter(FIXTURES_DIR / "offline_batch.json", source_kind="social")
+        normal_mem = MemoryStatus(memory_load_pct=65.0, total_phys_mb=16384.0, avail_phys_mb=5000.0)
+        run_collection(
+            settings=self.settings,
+            adapters=[pub, soc],
+            run_date="2026-12-25",
+            profile_file=EXAMPLE_PROFILE,
+            memory_status=normal_mem,
+            captured_at="2026-12-25T10:00:00+08:00",
+        )
+        with IntelStore(self.db_path) as store:
+            overseas_post = store.get_post("reddit:t3_inf9981")
+            assert overseas_post is not None
+            # 生效配置为仅中国大陆，海外求职自动标为不相关
+            self.assertFalse(overseas_post.is_relevant)
+
+            day_items = store.list_posts_for_date("2026-12-25")
+            report_md = render_clean_daily_report(run_date="2026-12-25", items=day_items)
+            self.assertTrue(report_md.startswith("# 每日情报｜2026-12-25\n"))
+            self.assertNotIn("批次编号", report_md)
+            self.assertNotIn("内存水位", report_md)
+            self.assertNotIn("海外单列", report_md)
+            self.assertNotIn("Bay Area Inference Engineer", report_md)
+            self.assertNotIn("广告过滤与异常样本", report_md)
+            self.assertNotIn("覆盖状态与缺口", report_md)
+            self.assertIn("今日新增量与久违重提", report_md)
+            self.assertIn("某大厂 AI Infra 暑期实习一面挂复盘", report_md)
+            self.assertIn("vLLM v0.8.5 Release", report_md)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""采集汇总文件导出与报告端索引双解析回写（严格只写汇总信息，只读生成报告）。"""
+"""采集汇总文件导出、清爽日报规范渲染与报告端索引双解析回写。"""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ def export_daily_summary(
     items_path = summary_dir / "items.jsonl"
     markdown_path = summary_dir / "汇总.md"
 
-    # 若当日已有前序补跑，保留历史 runs 列表并更新最新状态
     previous_runs: list[dict[str, Any]] = []
     if batch_path.exists():
         try:
@@ -52,7 +51,7 @@ def export_daily_summary(
             latest_by_source[src["source_id"]] = src
 
     batch_payload = {
-        "schema_version": "0.1",
+        "schema_version": "0.2",
         "date": run_date,
         "timezone": run_summary["timezone"],
         "latest_run_id": run_summary["run_id"],
@@ -89,7 +88,7 @@ def render_summary_markdown(
     batch_payload: dict[str, Any],
     items: list[CollectedItem],
 ) -> str:
-    """生成可供人工直接速览、也可供独立报告端消费的 汇总.md。"""
+    """生成存放在 汇总信息 目录的后台完整汇总（保留来源状态、广告初标、评论预览与新旧对比）。"""
     lines: list[str] = [
         f"# 每日情报原始汇总（{run_date}）",
         "",
@@ -120,30 +119,85 @@ def render_summary_markdown(
         for idx, it in enumerate(subset, start=1):
             ads = "、".join(it.ad_signals) if it.ad_signals else "可见范围未发现"
             pub = it.published_at or it.published_display or "发布日期未知"
+            nov = f"`{it.novelty_status}`（{it.novelty_detail}）" if it.novelty_detail else f"`{it.novelty_status}`"
             lines.append(f"### {idx}. {it.title} [src:{it.source_key}]")
-            lines.append(f"- 平台与作者：{it.platform} / {it.author or '未知作者'}（author_id: `{it.author_id or '无'}`）")
-            lines.append(f"- 时间与状态：发布 `{pub}` | 采集 `{it.captured_at}` | 审核初标 `{it.review_status}` | 商业信号：{ads}")
+            lines.append(
+                f"- 来源与作者：{it.platform}（{it.discovery_mode}） / {it.author or '未知作者'}（author_id: `{it.author_id or '无'}`）"
+            )
+            lines.append(f"- 时间与初标：发布 `{pub}` | 审核初标 `{it.review_status}` | 商业信号：{ads}")
+            lines.append(f"- 新旧对比：{nov}")
             lines.append(f"- 原文链接：{it.canonical_url}（直链状态：`{it.direct_status}`）")
             if it.search_url:
                 lines.append(f"- 备用搜索：{it.search_url}")
             if it.author_url:
                 lines.append(f"- 作者主页：{it.author_url}")
-            snippet = (it.summary or it.text[:200] or "无正文摘要").replace("\n", " ")
-            lines.append(f"- 摘要证据：{snippet}")
-            if it.truncated:
-                lines.append("- 完整性提示：正文存在截断，未读部分不可视作无广告证据。")
+            snippet = (it.summary or it.text[:260] or "无正文摘要").replace("\n", " ")
+            lines.append(f"- 正文摘录：{snippet}")
+            if it.comments_preview:
+                lines.append(f"- 评论预览（已取 {len(it.comments_preview)} 条）：")
+                for c in it.comments_preview[:5]:
+                    c_who = c.get("author") or "匿名"
+                    c_txt = str(c.get("text") or "").replace("\n", " ")[:180]
+                    lines.append(f"  - {c_who}：{c_txt}")
             lines.append("")
 
-    career_cn = [i for i in items if i.lane == "career" and i.region != "overseas"]
-    career_overseas = [i for i in items if i.lane == "career" and i.region == "overseas"]
-    frontier = [i for i in items if i.lane == "frontier"]
-    others = [i for i in items if i.lane not in ("career", "frontier")]
+    career_cn = [i for i in items if i.lane == "career" and i.is_relevant and i.review_status != "ad_flagged"]
+    frontier = [i for i in items if i.lane == "frontier" and i.is_relevant and i.review_status != "ad_flagged"]
+    filtered = [i for i in items if not i.is_relevant or i.review_status == "ad_flagged"]
 
-    _emit_group("就业与实习 · 中国大陆优先", career_cn)
-    _emit_group("就业与实习 · 海外单列", career_overseas)
-    _emit_group("技术前沿", frontier)
-    if others:
-        _emit_group("未分类 / 待确认", others)
+    _emit_group("就业与实习（国内有效候选）", career_cn)
+    _emit_group("技术前沿（有效候选）", frontier)
+    if filtered:
+        _emit_group("已过滤项（推广 / 海外求职 / 弱相关，仅留汇总备查）", filtered)
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_clean_daily_report(*, run_date: str, items: list[CollectedItem]) -> str:
+    """按用户最终偏好生成极简干货版《每日报告》模板：开头只留日期，不含技术元信息、海外实习及第 4/5 节。"""
+    valid = [i for i in items if i.is_relevant and i.review_status != "ad_flagged"]
+    career = [i for i in valid if i.lane == "career" and i.region != "overseas"]
+    frontier = [i for i in valid if i.lane == "frontier"]
+
+    new_items = [i for i in valid if i.novelty_status == "NEW"]
+    resurfaced_items = [i for i in valid if i.novelty_status == "RESURFACED"]
+
+    lines: list[str] = [f"# 每日情报｜{run_date}", ""]
+
+    if new_items or resurfaced_items:
+        lines.append("## 今日新增量与久违重提")
+        lines.append("")
+        for it in new_items[:4]:
+            lines.append(f"- **新发现**：{it.title} —— {it.novelty_detail}")
+        for it in resurfaced_items[:4]:
+            lines.append(f"- **久违重提**：{it.title} —— {it.novelty_detail}")
+        lines.append("")
+
+    seq = 0
+
+    def _emit_section(heading: str, subset: list[CollectedItem]) -> None:
+        nonlocal seq
+        if not subset:
+            return
+        lines.extend([f"## {heading}", ""])
+        for it in subset:
+            seq += 1
+            lines.append(f"### {seq}. {it.title} [src:{it.source_key}]")
+            body = (it.text[:480] or it.summary or "暂无正文内容").replace("\n", " ")
+            lines.append(f"- **核心内容**：{body}")
+            if it.comments_preview:
+                highlights = "；".join(
+                    f"{c.get('author') or '网友'}提到「{str(c.get('text') or '').replace(chr(10), ' ')[:90]}」"
+                    for c in it.comments_preview[:3]
+                )
+                lines.append(f"- **评论区看点**：{highlights}")
+            if it.novelty_detail:
+                lines.append(f"- **新旧对比**：{it.novelty_detail}")
+            lines.append(f"- **原文链接**：{it.canonical_url}")
+            lines.append("")
+
+    _emit_section("一、就业与实习", career)
+    _emit_section("二、技术前沿", frontier)
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -204,7 +258,11 @@ def sync_report_directory(
         raise FileNotFoundError(f"报告目录不存在: {rdir}")
 
     now_iso = synced_at or dt.datetime.now(SHANGHAI_TZ).isoformat(timespec="seconds")
-    fallback_date = rdir.name if re.fullmatch(r"\d{4}-\d{2}-\d{2}", rdir.name) else dt.datetime.now(SHANGHAI_TZ).date().isoformat()
+    fallback_date = (
+        rdir.name
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", rdir.name)
+        else dt.datetime.now(SHANGHAI_TZ).date().isoformat()
+    )
 
     index_path = rdir / "report-index.json"
     if index_path.exists():

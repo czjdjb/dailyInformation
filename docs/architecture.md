@@ -14,8 +14,8 @@
 ## 2. 六层设计与拓展落位
 
 1. **配置与规则层**：只读对接 `D:\chatgpt\local-tools\personal-intel\profile.json`（`profile.py effective`），并记录信源健康度（成功率、重复率）。
-2. **采集适配层**：统一 `SourceAdapter` 接口，阶段 1 内置纯 Python OPML/RSS/GitHub/arXiv 适配器与 `daily_social_reader` 1.7.1 只读 MCP 封装；阶段 2 可按需插拔 Horizon（仅 `hz_fetch_items`）、OpenCLI（严格只读白名单）、RSSHub、TrendRadar。
-3. **清洗与规则初筛层**：纯本地 0 模型消耗，按 `platform:post_id` 去重、分 `career`/`frontier` 与国内/海外、初标推广证据与灰区候选。
-4. **存储与 90 天状态机层**：单文件 SQLite（WAL + 内存临时表），按「作者 ID × 主题」独立计时 90 天，仅有效相关新原创续期，断档标 `needs_review` 绝不误删。
-5. **溯源与回查层**：凭 `report_id + item_id` 还原全部 `source_key`，直链 404 时按「直链 → 精确标题搜索同 ID → 作者主页同 ID → 本地历史证据」四级降级。
+2. **采集适配层**：统一 `SourceAdapter` 接口，阶段 1 内置纯 Python OPML/RSS/GitHub/arXiv 适配器与 `daily_social_reader` 1.7.2 只读 MCP 封装（支持 `social_feed` 刷小红书发现页与知乎首页推荐流 + 轻量搜索补盲漏斗初筛，并提取正文与评论区预览）；阶段 2 可按需插拔 Horizon（仅 `hz_fetch_items`）、OpenCLI（严格只读白名单）、RSSHub、TrendRadar。
+3. **清洗与规则初筛层**：纯本地 0 模型消耗，按 `platform:post_id` 去重、分 `career`（仅中国大陆）/`frontier`（全球中英文）、初标推广证据与提取细分话题标签。
+4. **存储、话题记忆与 90 天状态机层**：单文件 SQLite（WAL + 内存临时表），维护 `topic_memory` 历史话题台账（自动判定 `NEW` 首次发现 / `RESURFACED` 久违重提 / `ONGOING` 近期高频），以及按「作者 ID × 主题」独立计时的 90 天观察池。
+5. **溯源与清爽日报层**：凭 `report_id + item_id` 还原全部 `source_key`，直链 404 时四级降级；面向阅读的《每日报告》开头仅留日期，去掉海外实习与第 4/5 节运维信息，聚焦「今日新增量与久违重提 + 正文与评论区深度总结」。
 6. **运行安全层**：零 C 盘写入拦截、无黑窗 `pythonw.exe` + `CREATE_NO_WINDOW`、低进程优先级、原子写文件与 Windows 三级内存安全阀；离线模式默认输出至 `runtime/test_output`，绝不污染正式 `每日报告`。

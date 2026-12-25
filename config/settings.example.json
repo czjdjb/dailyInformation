@@ -19,11 +19,18 @@
     "enabled": false,
     "python_exe": "D:/chatgpt/local-tools/runtime/python-env/Scripts/python.exe",
     "server_script": "D:/chatgpt/local-tools/social-reader/server.py",
-    "expected_version": "1.7.1",
+    "expected_version": "1.7.2",
     "sites": ["xiaohongshu", "zhihu"],
+    "feed_enabled": true,
+    "feed_limit": 30,
+    "feed_scrolls": 3,
+    "search_enabled": true,
     "search_limit": 10,
-    "read_top_n": 2,
+    "read_top_n": 5,
     "max_queries_per_site": 2
+  },
+  "novelty": {
+    "resurface_gap_days": 30
   },
   "memory_guard": {
     "high_pressure_pct": 90,

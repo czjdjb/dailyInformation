@@ -52,9 +52,13 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                 SocialMcpAdapter(
                     client,
                     sites=list(social_cfg.get("sites", ["xiaohongshu", "zhihu"])),
-                    expected_version=str(social_cfg.get("expected_version", "1.7.1")),
+                    feed_enabled=bool(social_cfg.get("feed_enabled", True)),
+                    feed_limit=int(social_cfg.get("feed_limit", 30)),
+                    feed_scrolls=int(social_cfg.get("feed_scrolls", 3)),
+                    search_enabled=bool(social_cfg.get("search_enabled", True)),
+                    expected_version=str(social_cfg.get("expected_version", "1.7.2")),
                     search_limit=int(social_cfg.get("search_limit", 10)),
-                    read_top_n=int(social_cfg.get("read_top_n", 2)),
+                    read_top_n=int(social_cfg.get("read_top_n", 5)),
                 )
             )
 

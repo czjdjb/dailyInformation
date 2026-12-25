@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "revision": 1,
+  "revision": 2,
   "language": "zh",
   "timezone": "Asia/Shanghai",
   "daily_limit": 12,
@@ -16,8 +16,8 @@
       "priority": 5,
       "terms": ["AI Infra", "CUDA", "Triton", "GPU Kernel", "推理优化", "Agent Infra"],
       "angles": ["实习 面经", "一面 挂", "投递 零面试", "简历 求评价", "招聘 HC", "Offer 对比"],
-      "regions": ["中国大陆优先", "海外单列"],
-      "sources": ["小红书", "知乎"]
+      "regions": ["仅中国大陆"],
+      "sources": ["小红书", "牛客", "脉脉", "知乎", "V2EX", "企业招聘官网"]
     },
     "frontier": {
       "label": "技术前沿",

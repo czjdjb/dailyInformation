@@ -1,7 +1,8 @@
-"""单文件 SQLite 状态库：批次、来源健康、幂等帖子证据、作者档案、90 天池与报告映射。"""
+"""单文件 SQLite 状态库：批次、来源健康、幂等帖子证据、话题记忆库、作者 90 天池与报告映射。"""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 from pathlib import Path
@@ -63,9 +64,14 @@ CREATE TABLE IF NOT EXISTS posts (
     summary TEXT NOT NULL,
     truncated INTEGER NOT NULL DEFAULT 0,
     comment_status_json TEXT NOT NULL,
+    comments_preview_json TEXT NOT NULL DEFAULT '[]',
     ad_signals_json TEXT NOT NULL,
     review_status TEXT NOT NULL,
     evidence_type TEXT NOT NULL,
+    discovery_mode TEXT NOT NULL DEFAULT 'search',
+    topic_tags_json TEXT NOT NULL DEFAULT '[]',
+    novelty_status TEXT NOT NULL DEFAULT 'unknown',
+    novelty_detail TEXT NOT NULL DEFAULT '',
     is_original INTEGER NOT NULL DEFAULT 1,
     is_relevant INTEGER NOT NULL DEFAULT 1,
     is_repost INTEGER NOT NULL DEFAULT 0,
@@ -112,6 +118,15 @@ CREATE TABLE IF NOT EXISTS author_topic_watch (
     PRIMARY KEY(author_key, topic_id)
 );
 
+CREATE TABLE IF NOT EXISTS topic_memory (
+    topic_tag TEXT PRIMARY KEY,
+    first_seen_date TEXT NOT NULL,
+    last_seen_date TEXT NOT NULL,
+    mention_count INTEGER NOT NULL DEFAULT 1,
+    last_source_key TEXT NOT NULL DEFAULT '',
+    sample_title TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS report_index (
     report_id TEXT NOT NULL,
     report_date TEXT NOT NULL,
@@ -128,9 +143,17 @@ CREATE INDEX IF NOT EXISTS idx_source_runs_source ON source_runs(source_id, crea
 CREATE INDEX IF NOT EXISTS idx_report_index_date ON report_index(report_date, item_id);
 """
 
+_POST_MIGRATION_COLUMNS: list[tuple[str, str]] = [
+    ("comments_preview_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("discovery_mode", "TEXT NOT NULL DEFAULT 'search'"),
+    ("topic_tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("novelty_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+    ("novelty_detail", "TEXT NOT NULL DEFAULT ''"),
+]
+
 
 class IntelStore:
-    """封装本地 SQLite 读写，强制非 C 盘路径、WAL 模式与幂等入库。"""
+    """封装本地 SQLite 读写，强制非 C 盘路径、WAL 模式、自动平滑迁移与幂等入库。"""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = assert_safe_write_path(db_path)
@@ -141,7 +164,17 @@ class IntelStore:
         self._conn.execute("PRAGMA foreign_keys=ON;")
         self._conn.execute("PRAGMA temp_store=MEMORY;")
         self._conn.executescript(SCHEMA_SQL)
+        self._migrate_posts_columns()
         self._conn.commit()
+
+    def _migrate_posts_columns(self) -> None:
+        existing = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(posts)").fetchall()
+        }
+        for col, ddl in _POST_MIGRATION_COLUMNS:
+            if col not in existing:
+                self._conn.execute(f"ALTER TABLE posts ADD COLUMN {col} {ddl}")
 
     def close(self) -> None:
         self._conn.close()
@@ -212,6 +245,106 @@ class IntelStore:
         )
         self._conn.commit()
 
+    def seed_topic_memory(
+        self,
+        *,
+        topic_tag: str,
+        first_seen_date: str,
+        last_seen_date: str,
+        mention_count: int = 1,
+        last_source_key: str = "",
+        sample_title: str = "",
+    ) -> None:
+        """写入或初始化话题历史记录（用于历史迁移或离线边界测试）。"""
+        self._conn.execute(
+            """
+            INSERT OR REPLACE INTO topic_memory (
+                topic_tag, first_seen_date, last_seen_date, mention_count, last_source_key, sample_title
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (topic_tag, first_seen_date, last_seen_date, mention_count, last_source_key, sample_title),
+        )
+        self._conn.commit()
+
+    def evaluate_and_update_novelty(
+        self,
+        item: CollectedItem,
+        *,
+        run_date: str,
+        resurface_gap_days: int = 30,
+    ) -> tuple[str, str]:
+        """对照历史 topic_memory 判定首次发现（NEW）/ 久违重提（RESURFACED）/ 近期常规（ONGOING）。"""
+        if not item.is_relevant or item.review_status == "ad_flagged":
+            return item.novelty_status, item.novelty_detail
+
+        # 若该帖已在库中且之前已评定过，同日重跑保持原判（幂等）
+        existing_post = self.get_post(item.source_key)
+        if existing_post is not None and existing_post.novelty_status in ("NEW", "RESURFACED", "ONGOING"):
+            item.novelty_status = existing_post.novelty_status
+            item.novelty_detail = existing_post.novelty_detail
+            return item.novelty_status, item.novelty_detail
+
+        tags = item.topic_tags
+        if not tags:
+            item.novelty_status = "NEW"
+            item.novelty_detail = "新出现条目（未归入既有高频标签）"
+            return item.novelty_status, item.novelty_detail
+
+        today_d = dt.date.fromisoformat(run_date[:10])
+        new_tags: list[str] = []
+        resurfaced_hits: list[tuple[str, int, str]] = []
+        ongoing_tags: list[str] = []
+
+        for tag in tags:
+            row = self._conn.execute(
+                "SELECT * FROM topic_memory WHERE topic_tag = ?",
+                (tag,),
+            ).fetchone()
+            if row is None:
+                new_tags.append(tag)
+                self._conn.execute(
+                    """
+                    INSERT INTO topic_memory (
+                        topic_tag, first_seen_date, last_seen_date, mention_count, last_source_key, sample_title
+                    ) VALUES (?, ?, ?, 1, ?, ?)
+                    """,
+                    (tag, today_d.isoformat(), today_d.isoformat(), item.source_key, item.title[:160]),
+                )
+            else:
+                prev_last = dt.date.fromisoformat(row["last_seen_date"][:10])
+                gap = (today_d - prev_last).days
+                if gap >= resurface_gap_days:
+                    resurfaced_hits.append((tag, gap, prev_last.isoformat()))
+                else:
+                    ongoing_tags.append(tag)
+                # 若同一来源重复触达不重复计数；仅新来源或新日期递增
+                if row["last_source_key"] != item.source_key:
+                    new_last = max(prev_last, today_d).isoformat()
+                    self._conn.execute(
+                        """
+                        UPDATE topic_memory
+                        SET last_seen_date = ?, mention_count = mention_count + 1,
+                            last_source_key = ?, sample_title = ?
+                        WHERE topic_tag = ?
+                        """,
+                        (new_last, item.source_key, item.title[:160], tag),
+                    )
+        self._conn.commit()
+
+        if new_tags:
+            item.novelty_status = "NEW"
+            item.novelty_detail = f"首次发现以前未记录的新关注点：{'、'.join(new_tags[:3])}"
+        elif resurfaced_hits:
+            resurfaced_hits.sort(key=lambda x: x[1], reverse=True)
+            top_tag, top_gap, top_prev = resurfaced_hits[0]
+            item.novelty_status = "RESURFACED"
+            item.novelty_detail = f"久违重提：「{top_tag}」距上次出现（{top_prev}）已间隔 {top_gap} 天"
+        else:
+            item.novelty_status = "ONGOING"
+            item.novelty_detail = f"近期持续出现的话题：{'、'.join(ongoing_tags[:3])}"
+
+        return item.novelty_status, item.novelty_detail
+
     def upsert_post(self, item: CollectedItem, *, run_id: str, run_date: str) -> tuple[bool, CollectedItem]:
         """幂等入库：重复运行绝不新增重复行，且不覆盖已有首次时间和完整证据。"""
         row = self._conn.execute(
@@ -231,7 +364,8 @@ class IntelStore:
                     author, author_id, author_url, canonical_url, direct_status,
                     search_url, verified_paths_json, published_display, published_at,
                     captured_at, first_seen_at, last_seen_at, text, summary, truncated,
-                    comment_status_json, ad_signals_json, review_status, evidence_type,
+                    comment_status_json, comments_preview_json, ad_signals_json, review_status,
+                    evidence_type, discovery_mode, topic_tags_json, novelty_status, novelty_detail,
                     is_original, is_relevant, is_repost, is_lifestyle, source_id, notes
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
@@ -239,6 +373,7 @@ class IntelStore:
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?
                 )
                 """,
@@ -265,9 +400,14 @@ class IntelStore:
                     item.summary,
                     int(item.truncated),
                     json.dumps(item.comment_status, ensure_ascii=False),
+                    json.dumps(item.comments_preview, ensure_ascii=False),
                     json.dumps(item.ad_signals, ensure_ascii=False),
                     item.review_status,
                     item.evidence_type,
+                    item.discovery_mode,
+                    json.dumps(item.topic_tags, ensure_ascii=False),
+                    item.novelty_status,
+                    item.novelty_detail,
                     int(item.is_original),
                     int(item.is_relevant),
                     int(item.is_repost),
@@ -279,18 +419,29 @@ class IntelStore:
             is_new = True
         else:
             existing = self._row_to_item(row)
-            # 保守合并：保留首次发现时间与更完整的历史证据，仅补足缺失信息
             merged_verified = list(dict.fromkeys(existing.verified_paths + item.verified_paths))
             merged_ads = list(dict.fromkeys(existing.ad_signals + item.ad_signals))
+            merged_tags = list(dict.fromkeys(existing.topic_tags + item.topic_tags))
             merged_text = existing.text if len(existing.text) >= len(item.text) else item.text
             merged_summary = existing.summary if len(existing.summary) >= len(item.summary) else item.summary
             merged_direct = existing.direct_status if existing.direct_status != "unchecked" else item.direct_status
             merged_comment = existing.comment_status or item.comment_status
+            merged_comments_preview = (
+                existing.comments_preview
+                if len(existing.comments_preview) >= len(item.comments_preview)
+                else item.comments_preview
+            )
             merged_review = (
                 "ad_flagged"
                 if "ad_flagged" in (existing.review_status, item.review_status)
                 else existing.review_status
             )
+            merged_novelty_status = (
+                existing.novelty_status
+                if existing.novelty_status != "unknown"
+                else item.novelty_status
+            )
+            merged_novelty_detail = existing.novelty_detail or item.novelty_detail
 
             self._conn.execute(
                 """
@@ -307,8 +458,12 @@ class IntelStore:
                     text = ?,
                     summary = ?,
                     comment_status_json = ?,
+                    comments_preview_json = ?,
                     ad_signals_json = ?,
-                    review_status = ?
+                    review_status = ?,
+                    topic_tags_json = ?,
+                    novelty_status = ?,
+                    novelty_detail = ?
                 WHERE source_key = ?
                 """,
                 (
@@ -324,8 +479,12 @@ class IntelStore:
                     merged_text,
                     merged_summary,
                     json.dumps(merged_comment, ensure_ascii=False),
+                    json.dumps(merged_comments_preview, ensure_ascii=False),
                     json.dumps(merged_ads, ensure_ascii=False),
                     merged_review,
+                    json.dumps(merged_tags, ensure_ascii=False),
+                    merged_novelty_status,
+                    merged_novelty_detail,
                     item.source_key,
                 ),
             )
@@ -591,9 +750,14 @@ class IntelStore:
             summary=row["summary"],
             truncated=bool(row["truncated"]),
             comment_status=json.loads(row["comment_status_json"]),
+            comments_preview=json.loads(row["comments_preview_json"]),
             ad_signals=json.loads(row["ad_signals_json"]),
             review_status=row["review_status"],
             evidence_type=row["evidence_type"],
+            discovery_mode=row["discovery_mode"],
+            topic_tags=json.loads(row["topic_tags_json"]),
+            novelty_status=row["novelty_status"],
+            novelty_detail=row["novelty_detail"],
             is_original=bool(row["is_original"]),
             is_relevant=bool(row["is_relevant"]),
             is_repost=bool(row["is_repost"]),

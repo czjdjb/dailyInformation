@@ -158,8 +158,14 @@ def run_collection(
                 for sres in batch_res:
                     new_cnt = 0
                     dedup_cnt = 0
+                    resurface_gap = int(settings.get("novelty", {}).get("resurface_gap_days", 30))
                     for raw_item in sres.items:
                         screened = screen_item(raw_item, effective_profile)
+                        store.evaluate_and_update_novelty(
+                            screened,
+                            run_date=eff_date,
+                            resurface_gap_days=resurface_gap,
+                        )
                         is_new, _ = store.upsert_post(
                             screened,
                             run_id=eff_run_id,
