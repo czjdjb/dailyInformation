@@ -20,7 +20,8 @@ BILI_RELEVANT_RE = re.compile(
     r"\b(AI\s*Infra|AI\s*Runtime|Agent\s*Runtime|AI\s*Systems|CUDA|Triton|GPU|Kernel|vLLM|SGLang|"
     r"FlashAttention|FlashInfer|CUTLASS|TensorRT|llama\.cpp|LMCache|Mooncake|Dynamo|Sandbox|MicroVM|"
     r"Agent|MCP|LLM|PyTorch|MoE|NCCL|DeepSeek|Blackwell|B200|H100|RTX\s*50|FP8|FP4|Nsight|KV\s*Cache)\b|"
-    r"算子|大模型推理|推理优化|显存优化|量化推理|投机解码|国产算力|国产芯片|昇腾|手写算子|运行时|资源调度|沙箱|多智能体|"
+    r"(GPU|CUDA|Triton|推理|融合|手写|深度学习|大模型).{0,4}算子|算子优化|算子开发|"
+    r"大模型推理|推理优化|显存优化|量化推理|投机解码|国产算力|国产芯片|昇腾|手写算子|运行时|资源调度|沙箱|多智能体|"
     r"(AI|大模型|算法|后端|系统).{0,8}(实习|面经|秋招|春招|校招)",
     re.I,
 )

@@ -177,7 +177,10 @@ class GoogleNewsRssAdapter(SourceAdapter):
             win_start = dt.datetime.fromisoformat(ctx.window_start)
 
         results: list[SourceRunResult] = []
-        for spec in self._queries:
+        using_default_fetcher = self._fetcher == self._default_fetch
+        for idx, spec in enumerate(self._queries):
+            if using_default_fetcher and idx > 0:
+                time.sleep(1.5)
             t0 = time.perf_counter()
             name = str(spec.get("name") or "default").strip()
             query = str(spec.get("query") or "").strip()
@@ -209,6 +212,19 @@ class GoogleNewsRssAdapter(SourceAdapter):
                         status="ok" if items else "empty",
                         items=items,
                         fetched_count=len(items),
+                        duration_ms=elapsed_ms,
+                    )
+                )
+            except urllib.error.HTTPError as exc:
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                is_rate_limit = exc.code in (403, 429)
+                results.append(
+                    SourceRunResult(
+                        source_id=source_id,
+                        platform="google_news",
+                        status="blocked" if is_rate_limit else "error",
+                        error_code=f"rate_limited_{exc.code}" if is_rate_limit else f"http_{exc.code}",
+                        error_detail=str(exc)[:240],
                         duration_ms=elapsed_ms,
                     )
                 )

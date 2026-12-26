@@ -13,8 +13,11 @@ from .models import CollectedItem
 
 STRONG_AD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("售课/训练营", re.compile(r"(训练营|保过班|保offer|付费课|领课|扫码报名|点击购课|限时优惠价|原价\d+)", re.I)),
-    ("付费辅导/内推", re.compile(r"(付费内推|有偿内推|付费改简历|简历精修\s*\d+|一对一付费辅导)", re.I)),
-    ("返佣/带货", re.compile(r"(返佣|佣金|优惠码|团购价|人均\d+.*别墅|轰趴馆)", re.I)),
+    (
+        "付费辅导/内推",
+        re.compile(r"(付费内推|有偿内推|付费改简历|简历精修\s*\d+|一对一付费辅导|代理面试|代面|面试辅导|求职辅导|一对一辅导)", re.I),
+    ),
+    ("返佣/带货", re.compile(r"(返佣|佣金|优惠码|团购价|人均\d+.*别墅|轰趴馆|笔记同款商品购买|同款商品购买|商品橱窗|点击购买|买课)", re.I)),
 ]
 
 SOFT_PROMO_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -68,13 +71,15 @@ TOPIC_TAG_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def normalize_url(url: str) -> str:
-    """移除 fragment 和常见追踪参数，保留干净 URL。"""
+    """移除普通锚点与常见追踪参数，保留 SPA Hash 路由（如 #/...）和干净 URL。"""
     if not url:
         return ""
     parts = urlsplit(url.strip())
     scheme = (parts.scheme or "https").lower()
     netloc = parts.netloc.lower()
-    path = parts.path.rstrip("/") or "/"
+    keep_spa_fragment = parts.fragment.startswith("/")
+    path = (parts.path or "/") if keep_spa_fragment else (parts.path.rstrip("/") or "/")
+    fragment = parts.fragment if keep_spa_fragment else ""
     if any(host in netloc for host in ("xiaohongshu.com", "zhihu.com")):
         query = ""
     else:
@@ -84,7 +89,7 @@ def normalize_url(url: str) -> str:
             if seg and not seg.lower().startswith(("utm_", "spm=", "fbclid=", "gclid=", "xsec_"))
         ]
         query = "&".join(kept)
-    return urlunsplit((scheme, netloc, path, query, ""))
+    return urlunsplit((scheme, netloc, path, query, fragment))
 
 
 def make_source_key(platform: str, post_id: str | None, canonical_url: str = "") -> tuple[str, str]:

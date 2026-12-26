@@ -14,6 +14,7 @@ SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 
 _ARXIV_ID_RE = re.compile(r"\b(\d{4}\.\d{4,5})(?:v\d+)?\b")
 _GH_REPO_RE = re.compile(r"github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)(?:/releases/tag/([^/?#]+))?", re.I)
+_AUTO_BUILD_RE = re.compile(r"\bnightly\b|\.dev\d{6,}\b|^\[llama\.cpp\]\s*b\d{4,}\b", re.I)
 _EN_TOKEN_RE = re.compile(r"[a-z][a-z0-9_.+-]{1,28}", re.I)
 _ZH_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
 
@@ -124,12 +125,9 @@ def _should_cluster(a: CollectedItem, b: CollectedItem, anchors: dict[str, set[s
     if a.discovery_mode == "job_board" or b.discovery_mode == "job_board":
         return bool(a.canonical_url) and a.canonical_url == b.canonical_url
 
-    # 严守红线 2：国内就业线两位不同作者的独立面经/求职样本绝不合并（同链接除外）
+    # 严守红线 2：国内就业/面经线的不同链接文章绝不按标题相似度误合并（防止不同公司面经被并成次要回声）
     if a.lane == "career" and b.lane == "career":
-        if a.canonical_url and a.canonical_url == b.canonical_url:
-            return True
-        if a.author_key and b.author_key and a.author_key != b.author_key:
-            return False
+        return bool(a.canonical_url) and a.canonical_url == b.canonical_url
 
     anc_a = anchors[a.source_key]
     anc_b = anchors[b.source_key]
@@ -192,6 +190,12 @@ def _base_score(
     if item.discovery_mode == "feed":
         score += 0.5
         reasons.append("推荐流/趋势发现+0.5")
+    if item.ad_signals and item.review_status != "clear_pass":
+        score -= 1.5
+        reasons.append(f"含引流/软广信号({','.join(item.ad_signals[:2])})-1.5")
+    if item.platform == "github" and _AUTO_BUILD_RE.search(item.title or ""):
+        score -= 1.8
+        reasons.append("自动构建快照-1.8")
 
     if item.novelty_status == "NEW":
         if item.topic_tags:

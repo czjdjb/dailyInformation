@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import os
 import re
 import time
 from pathlib import Path
 from typing import Any, Protocol
+
+SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 
 from ..models import CollectedItem, SourceRunResult
 from ..rules import build_search_url, is_feed_card_promising, make_source_key, normalize_url
@@ -28,6 +31,24 @@ STOP_ERROR_CODES = frozenset(
         "version_mismatch",
     }
 )
+
+
+def _is_stop_error(err: str | None) -> bool:
+    if not err:
+        return False
+    if err in STOP_ERROR_CODES:
+        return True
+    low = err.lower()
+    return any(
+        needle in low
+        for needle in (
+            "minimized window unavailable",
+            "taken over",
+            "reload the minimized-window extension",
+            "chrome disconnected",
+            "another read is in progress",
+        )
+    )
 
 
 class SocialReaderClient(Protocol):
@@ -79,6 +100,113 @@ def _extract_author_id(site: str, item: dict[str, Any], author_url: str) -> str:
         if m:
             return m.group(1)
     return ""
+
+
+def parse_cn_published_at(raw: str | None, ref_dt: dt.datetime) -> str | None:
+    """解析小红书/知乎常见的中文相对或绝对发布时间，返回带上海时区的 ISO 时间字符串。"""
+    if not raw or not str(raw).strip():
+        return None
+    text = re.sub(r"\s+", " ", str(raw)).strip()
+    if ref_dt.tzinfo is None:
+        ref_dt = ref_dt.replace(tzinfo=SHANGHAI_TZ)
+    else:
+        ref_dt = ref_dt.astimezone(SHANGHAI_TZ)
+
+    # 1. 完整年月日：如 "编辑于 2026-08-31 04:16・北京" / "2025-12-12"
+    m = re.search(r"(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})(?:日)?(?:\s+(\d{1,2}):(\d{2}))?", text)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        hh = int(m.group(4)) if m.group(4) is not None else 12
+        mm = int(m.group(5)) if m.group(5) is not None else 0
+        try:
+            return dt.datetime(y, mo, d, hh, mm, tzinfo=SHANGHAI_TZ).isoformat(timespec="seconds")
+        except ValueError:
+            return None
+
+    # 2. 相对时间：刚刚 / X分钟前 / X小时前 / 昨天 / 前天 / X天前
+    if "刚刚" in text:
+        return ref_dt.isoformat(timespec="seconds")
+    m = re.search(r"(\d+)\s*分钟前", text)
+    if m:
+        return (ref_dt - dt.timedelta(minutes=int(m.group(1)))).isoformat(timespec="seconds")
+    m = re.search(r"(\d+)\s*小时前", text)
+    if m:
+        return (ref_dt - dt.timedelta(hours=int(m.group(1)))).isoformat(timespec="seconds")
+    m = re.search(r"(昨天|前天)(?:\s+(\d{1,2}):(\d{2}))?", text)
+    if m:
+        delta_days = 1 if m.group(1) == "昨天" else 2
+        base_d = (ref_dt - dt.timedelta(days=delta_days)).date()
+        hh = int(m.group(2)) if m.group(2) is not None else 12
+        mm = int(m.group(3)) if m.group(3) is not None else 0
+        try:
+            return dt.datetime(base_d.year, base_d.month, base_d.day, hh, mm, tzinfo=SHANGHAI_TZ).isoformat(
+                timespec="seconds"
+            )
+        except ValueError:
+            return None
+    m = re.search(r"(\d+)\s*天前", text)
+    if m:
+        return (ref_dt - dt.timedelta(days=int(m.group(1)))).isoformat(timespec="seconds")
+
+    # 3. 省略年份的月-日：如 "12-14 北京" / "08-10"
+    m = re.search(r"(?<!\d)(\d{1,2})-(\d{1,2})(?!\d)", text)
+    if m:
+        mo, d = int(m.group(1)), int(m.group(2))
+        y = ref_dt.year
+        try:
+            cand = dt.datetime(y, mo, d, 12, 0, tzinfo=SHANGHAI_TZ)
+        except ValueError:
+            return None
+        if cand > ref_dt + dt.timedelta(days=2):
+            try:
+                cand = dt.datetime(y - 1, mo, d, 12, 0, tzinfo=SHANGHAI_TZ)
+            except ValueError:
+                return None
+        return cand.isoformat(timespec="seconds")
+    return None
+
+
+def _clean_social_title(raw_title: str, author: str = "") -> str:
+    """清理多行卡片标题；若仅由作者名+相对时间+点赞数拼成，返回空串以便剔除无标题噪点。"""
+    if not raw_title:
+        return ""
+    lines = [ln.strip() for ln in str(raw_title).splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    if len(lines) >= 2:
+        # 过滤类似 ["寒拾", "5天前", "83"] 的无标题小红书卡片
+        non_meta = [
+            ln
+            for ln in lines
+            if ln != author.strip()
+            and not re.fullmatch(r"(?:\d+[\d.万千]*|刚刚|\d+\s*(?:分钟|小时|天)前|昨天.*|\d{1,2}-\d{1,2})", ln)
+        ]
+        if not non_meta:
+            return ""
+        return " ".join(non_meta)
+    return lines[0]
+
+
+def _candidate_freshness_key(mode_tag: str, site: str, raw: dict[str, Any], ref_dt: dt.datetime) -> tuple[int, float, int]:
+    """决定 social_read 优先顺序：首页 feed 优先，其次按发布时间越新越优先，无时间时按知乎单调文章 ID 越新越优先。"""
+    mode_rank = 1 if mode_tag == "feed" else 0
+    pub_iso = raw.get("published_at") or parse_cn_published_at(raw.get("date") or raw.get("published_display"), ref_dt)
+    ts = 0.0
+    if pub_iso:
+        try:
+            ts = dt.datetime.fromisoformat(str(pub_iso)).timestamp()
+        except ValueError:
+            ts = 0.0
+    # 超过 120 天的搜索旧帖放最后，避免抢占 read_top_n 名额
+    if mode_tag == "search" and ts > 0 and (ref_dt.timestamp() - ts) > 120 * 86400:
+        mode_rank = -1
+    numeric_id = 0
+    if site == "zhihu":
+        url = str(raw.get("url") or raw.get("canonical_url") or "")
+        m = re.search(r"/(?:p|answer|question)/(\d+)", url)
+        if m:
+            numeric_id = int(m.group(1))
+    return (mode_rank, ts, numeric_id)
 
 
 def validate_social_status(
@@ -354,6 +482,8 @@ class SocialMcpAdapter(SourceAdapter):
             seen_keys: set[str] = set()
             blocked_code: str | None = None
             blocked_detail: str | None = None
+            feed_warning: str | None = None
+            ref_dt = dt.datetime.fromisoformat(ctx.captured_at)
 
             # 第 1 步：刷首页推荐流（主力发现高相关自然推送）
             if self._feed_enabled:
@@ -371,23 +501,30 @@ class SocialMcpAdapter(SourceAdapter):
                 if not blocked_code:
                     ferr = _extract_error_code(fr)
                     if ferr:
-                        # 仅遇登录/验证/最小化失败/版本错等硬阻断才停整站；若首页仅页面超时，允许降级继续轻量搜索补盲
-                        if ferr in STOP_ERROR_CODES or not self._search_enabled:
+                        # 仅遇登录/验证/最小化失败/版本错等硬阻断才停整站；若首页仅页面超时，允许降级继续轻量搜索补盲但必须留痕
+                        if _is_stop_error(ferr) or not self._search_enabled:
                             blocked_code = ferr
                             blocked_detail = str(fr.get("detail") or fr.get("message") or ferr)
+                        else:
+                            feed_warning = str(fr.get("detail") or fr.get("message") or ferr)
                     else:
                         for raw in fr.get("items") or []:
                             # 漏斗初筛：无关生活帖/强广告在进详情页前直接过滤，绝不点击
                             promising, _why = is_feed_card_promising(raw, ctx.effective_profile)
                             if not promising:
                                 continue
-                            url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
-                            pid = _extract_post_id(site, raw, url)
+                            cleaned_t = _clean_social_title(str(raw.get("title") or ""), str(raw.get("author") or ""))
+                            if not cleaned_t:
+                                continue
+                            raw_copy = dict(raw)
+                            raw_copy["title"] = cleaned_t
+                            url = normalize_url(str(raw_copy.get("url") or raw_copy.get("canonical_url") or ""))
+                            pid = _extract_post_id(site, raw_copy, url)
                             skey, _ = make_source_key(site, pid or None, url)
                             if skey in seen_keys:
                                 continue
                             seen_keys.add(skey)
-                            candidates.append(("feed", raw))
+                            candidates.append(("feed", raw_copy))
 
             # 第 2 步：轻量搜索补盲（若首页未被风控/登录阻断）
             if not blocked_code and self._search_enabled:
@@ -414,13 +551,24 @@ class SocialMcpAdapter(SourceAdapter):
                         blocked_detail = str(sr.get("detail") or sr.get("message") or serr)
                         break
                     for raw in sr.get("items") or []:
-                        url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
-                        pid = _extract_post_id(site, raw, url)
+                        cleaned_t = _clean_social_title(str(raw.get("title") or ""), str(raw.get("author") or ""))
+                        if not cleaned_t:
+                            continue
+                        raw_copy = dict(raw)
+                        raw_copy["title"] = cleaned_t
+                        url = normalize_url(str(raw_copy.get("url") or raw_copy.get("canonical_url") or ""))
+                        pid = _extract_post_id(site, raw_copy, url)
                         skey, _ = make_source_key(site, pid or None, url)
                         if skey in seen_keys:
                             continue
                         seen_keys.add(skey)
-                        candidates.append(("search", raw))
+                        candidates.append(("search", raw_copy))
+
+            # 优先将有限的详情页读取配额分配给：首页 feed > 最新鲜的近期帖子 > 较新文章 ID（避免陈年旧帖占光配额）
+            candidates.sort(
+                key=lambda pair: _candidate_freshness_key(pair[0], site, pair[1], ref_dt),
+                reverse=True,
+            )
 
             # 第 3 步：仅对筛出的前 read_top_n 条高相关候选进入详情页读取完整正文与评论预览
             site_items: list[CollectedItem] = []
@@ -429,7 +577,7 @@ class SocialMcpAdapter(SourceAdapter):
                 url = normalize_url(str(raw.get("url") or raw.get("canonical_url") or ""))
                 pid = _extract_post_id(site, raw, url)
                 source_key, post_id = make_source_key(site, pid or None, url)
-                title = str(raw.get("title") or "").strip()
+                title = _clean_social_title(str(raw.get("title") or ""), str(raw.get("author") or ""))
                 author = str(raw.get("author") or raw.get("author_name") or "").strip()
                 author_url = normalize_url(str(raw.get("author_url") or ""))
                 author_id = _extract_author_id(site, raw, author_url)
@@ -446,11 +594,11 @@ class SocialMcpAdapter(SourceAdapter):
                     except Exception as exc:
                         detail = {"error": str(exc)}
                     d_err = _extract_error_code(detail)
-                    if d_err in STOP_ERROR_CODES:
+                    if _is_stop_error(d_err):
                         blocked_code = d_err
                         blocked_detail = str(detail.get("detail") or d_err)
                     elif not d_err:
-                        title = str(detail.get("title") or title).strip()
+                        title = _clean_social_title(str(detail.get("title") or title), author) or title
                         text = str(detail.get("text") or text).strip()
                         truncated = bool(detail.get("truncated", False))
                         author = str(detail.get("author") or author).strip()
@@ -471,6 +619,10 @@ class SocialMcpAdapter(SourceAdapter):
                                 if isinstance(c, dict) and str(c.get("text") or "").strip()
                             ]
 
+                pub_iso = raw.get("published_at") or parse_cn_published_at(
+                    str(pub_display) if pub_display else None,
+                    ref_dt,
+                )
                 site_items.append(
                     CollectedItem(
                         source_key=source_key,
@@ -486,7 +638,7 @@ class SocialMcpAdapter(SourceAdapter):
                         direct_status="unchecked",
                         search_url=build_search_url(site, title),
                         published_display=str(pub_display) if pub_display else None,
-                        published_at=raw.get("published_at"),
+                        published_at=pub_iso,
                         captured_at=ctx.captured_at,
                         text=text,
                         summary=text[:300],
@@ -510,6 +662,19 @@ class SocialMcpAdapter(SourceAdapter):
                         fetched_count=len(site_items),
                         error_code=blocked_code,
                         error_detail=blocked_detail,
+                        duration_ms=elapsed_ms,
+                    )
+                )
+            elif feed_warning:
+                results.append(
+                    SourceRunResult(
+                        source_id=source_id,
+                        platform=site,
+                        status="partial" if site_items else "blocked",
+                        items=site_items,
+                        fetched_count=len(site_items),
+                        error_code="feed_fallback_search",
+                        error_detail=f"首页推荐流失败已降级搜索: {feed_warning}",
                         duration_ms=elapsed_ms,
                     )
                 )

@@ -482,10 +482,19 @@ class IntelStore:
                 else item.novelty_status
             )
             merged_novelty_detail = existing.novelty_detail or item.novelty_detail
+            merged_url = existing.canonical_url
+            if (
+                item.canonical_url
+                and "#/" in item.canonical_url
+                and "#/" not in existing.canonical_url
+                and item.canonical_url.startswith(existing.canonical_url.rstrip("/"))
+            ):
+                merged_url = item.canonical_url
 
             self._conn.execute(
                 """
                 UPDATE posts SET
+                    canonical_url = ?,
                     author = COALESCE(NULLIF(author, ''), ?),
                     author_id = COALESCE(NULLIF(author_id, ''), ?),
                     author_url = COALESCE(NULLIF(author_url, ''), ?),
@@ -507,6 +516,7 @@ class IntelStore:
                 WHERE source_key = ?
                 """,
                 (
+                    merged_url,
                     item.author,
                     item.author_id,
                     item.author_url,

@@ -1767,6 +1767,268 @@ class Stage1AcceptanceTests(unittest.TestCase):
             self.assertIsNone(store.get_post("juejin:6850418120595603463"))
             self.assertIsNone(store.get_post("juejin:7682634449857544999"))
 
+    # 验收 19：17:00 真实浏览器全流程实测查出的 9 项 Bug 回归锁死
+    def test_19_real_browser_audit_fixes(self) -> None:
+        import datetime as dt
+        import urllib.error
+        from personal_intel.adapters.base import RunContext
+        from personal_intel.adapters.bilibili_adapter import parse_bilibili_public_json
+        from personal_intel.adapters.google_news_adapter import GoogleNewsRssAdapter
+        from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter, parse_cn_published_at
+        from personal_intel.adapters.v2ex_adapter import parse_v2ex_topics
+        from personal_intel.rules import normalize_url, screen_item
+
+        # 1. SPA Hash 路由保留（快手校招 #/campus/job-info/...），普通锚点仍移除
+        ks_url = normalize_url("https://campus.kuaishou.cn/recruit/campus/e/#/campus/job-info/14004")
+        self.assertEqual(ks_url, "https://campus.kuaishou.cn/recruit/campus/e/#/campus/job-info/14004")
+        self.assertEqual(normalize_url("https://example.com/doc#section-2"), "https://example.com/doc")
+
+        # 2. 中文时间解析（含跨年与编辑于前缀）
+        ref = dt.datetime(2026, 12, 26, 17, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        self.assertEqual(parse_cn_published_at("编辑于 2025-05-19 02:10・北京", ref), "2025-05-19T02:10:00+08:00")
+        self.assertEqual(parse_cn_published_at("6小时前 山东", ref), "2026-12-26T11:00:00+08:00")
+        self.assertEqual(parse_cn_published_at("昨天 22:45", ref), "2026-12-25T22:45:00+08:00")
+        self.assertEqual(parse_cn_published_at("12-14 北京", ref), "2026-12-14T12:00:00+08:00")
+        jan_ref = dt.datetime(2027, 1, 2, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        self.assertEqual(parse_cn_published_at("12-28", jan_ref), "2026-12-28T12:00:00+08:00")
+
+        # 3. career 线无作者名的不同公司面经绝不误合并 + 强广告/评论带货拦截 + Nightly 降权
+        prof = json.loads(EXAMPLE_PROFILE.read_text(encoding="utf-8"))
+        m1 = screen_item(
+            CollectedItem(
+                source_key="zhihu:2115595221555855658",
+                platform="zhihu",
+                post_id="2115595221555855658",
+                lane="career",
+                region="cn_mainland",
+                title="小马智行 AI INFRA 二面复盘",
+                canonical_url="https://zhuanlan.zhihu.com/p/2115595221555855658",
+                published_at="2026-12-26T10:00:00+08:00",
+                captured_at="2026-12-26T17:00:00+08:00",
+            ),
+            prof,
+        )
+        m2 = screen_item(
+            CollectedItem(
+                source_key="zhihu:2115594333344752717",
+                platform="zhihu",
+                post_id="2115594333344752717",
+                lane="career",
+                region="cn_mainland",
+                title="商汤 AI INFRA 一面复盘",
+                canonical_url="https://zhuanlan.zhihu.com/p/2115594333344752717",
+                published_at="2026-12-26T10:00:00+08:00",
+                captured_at="2026-12-26T17:00:00+08:00",
+            ),
+            prof,
+        )
+        ad_coach = screen_item(
+            CollectedItem(
+                source_key="xiaohongshu:ad_coach",
+                platform="xiaohongshu",
+                post_id="ad_coach",
+                lane="career",
+                region="cn_mainland",
+                title="字节跳动 AI Infra 一面",
+                author="程序员峰哥（代理面试，面试辅导）",
+                canonical_url="https://www.xiaohongshu.com/explore/ad_coach",
+                captured_at="2026-12-26T17:00:00+08:00",
+            ),
+            prof,
+        )
+        ad_book = screen_item(
+            CollectedItem(
+                source_key="xiaohongshu:ad_book",
+                platform="xiaohongshu",
+                post_id="ad_book",
+                lane="career",
+                region="cn_mainland",
+                title="临面 AI Infra 题库",
+                author="六菁菁学习",
+                canonical_url="https://www.xiaohongshu.com/explore/ad_book",
+                captured_at="2026-12-26T17:00:00+08:00",
+                comments_preview=[{"author": "六菁菁学习", "text": "笔记同款商品购买AI Infra工程师面试题集"}],
+            ),
+            prof,
+        )
+        nightly = CollectedItem(
+            source_key="github:lmcache_nightly",
+            platform="github",
+            post_id="lmcache_nightly",
+            lane="frontier",
+            region="global",
+            title="[LMCache] Nightly 2026-12-26 · Intel XPU",
+            canonical_url="https://github.com/LMCache/LMCache/releases/tag/nightly-xpu",
+            published_at="2026-12-26T16:00:00+08:00",
+            captured_at="2026-12-26T17:00:00+08:00",
+            review_status="clear_pass",
+            evidence_type="official",
+            novelty_status="NEW",
+            topic_tags=["Inference Runtime 与 KV 调度"],
+        )
+        stable_rel = CollectedItem(
+            source_key="github:openai_agents_030",
+            platform="github",
+            post_id="openai_agents_030",
+            lane="frontier",
+            region="global",
+            title="[OpenAI Agents SDK] v0.30.0",
+            canonical_url="https://github.com/openai/openai-agents-python/releases/tag/v0.30.0",
+            published_at="2026-12-26T16:00:00+08:00",
+            captured_at="2026-12-26T17:00:00+08:00",
+            review_status="clear_pass",
+            evidence_type="official",
+            novelty_status="NEW",
+            topic_tags=["Agent Runtime 与执行沙箱"],
+        )
+        self.assertEqual(ad_coach.review_status, "ad_flagged")
+        self.assertEqual(ad_book.review_status, "ad_flagged")
+        ranked = cluster_and_rank_items(
+            [m1, m2, nightly, stable_rel],
+            run_date="2026-12-26",
+            reference_time="2026-12-26T17:00:00+08:00",
+        )
+        by_key = {it.source_key: it for it in ranked}
+        self.assertNotEqual(by_key[m1.source_key].cluster_id, by_key[m2.source_key].cluster_id)
+        self.assertEqual(by_key[m1.source_key].cluster_role, "primary")
+        self.assertEqual(by_key[m2.source_key].cluster_role, "primary")
+        self.assertGreater(by_key[stable_rel.source_key].rank_score, by_key[nightly.source_key].rank_score + 1.5)
+
+        # 4. SocialMcpAdapter: feed 失败降级不吞错 + 优先读高 ID 新文章 + 清洗多行假标题
+        class _FakeClient:
+            def __init__(self) -> None:
+                self.read_urls: list[str] = []
+
+            def social_status(self) -> dict[str, Any]:
+                return {
+                    "connected": True,
+                    "version": "1.7.3",
+                    "window_mode": "dedicated_window",
+                    "minimize_required": True,
+                    "busy": False,
+                    "managed_windows": 0,
+                }
+
+            def social_feed(self, *, site: str, limit: int = 30, scrolls: int = 3) -> dict[str, Any]:
+                return {"error": "No visible content in time"}
+
+            def social_search(self, *, site: str, keyword: str, limit: int = 10, scrolls: int = 0) -> dict[str, Any]:
+                return {
+                    "items": [
+                        {
+                            "title": "旧面经",
+                            "url": "https://zhuanlan.zhihu.com/p/1900000001",
+                            "date": "2025-05-19",
+                        },
+                        {
+                            "title": "寒拾\n5天前\n83",
+                            "author": "寒拾",
+                            "url": "https://zhuanlan.zhihu.com/p/2100000001",
+                        },
+                        {
+                            "title": "最新商汤 AI Infra 面经",
+                            "url": "https://zhuanlan.zhihu.com/p/2115594333344752717",
+                        },
+                    ]
+                }
+
+            def social_read(self, *, url: str) -> dict[str, Any]:
+                self.read_urls.append(url)
+                return {
+                    "title": "最新商汤 AI Infra 面经",
+                    "text": "B300 部署 MoE 与 PD 分离",
+                    "date": "编辑于 2026-12-26 11:00・北京",
+                    "comments": [],
+                }
+
+        fake_cli = _FakeClient()
+        s_adapter = SocialMcpAdapter(
+            fake_cli,
+            sites=["zhihu"],
+            expected_version="1.7.3",
+            read_top_n=1,
+            queries_by_site={"zhihu": ["AI Infra 面经"]},
+        )
+        ctx = RunContext(
+            run_id="r19",
+            run_date="2026-12-26",
+            timezone="Asia/Shanghai",
+            window_start="2026-12-25T17:00:00+08:00",
+            window_end="2026-12-26T17:00:00+08:00",
+            captured_at="2026-12-26T17:00:00+08:00",
+            effective_profile=prof,
+            settings=self.settings,
+        )
+        sres = s_adapter.fetch(ctx)[0]
+        self.assertEqual(sres.status, "partial")
+        self.assertEqual(sres.error_code, "feed_fallback_search")
+        self.assertEqual(fake_cli.read_urls, ["https://zhuanlan.zhihu.com/p/2115594333344752717"])
+        self.assertEqual(len(sres.items), 2)  # 假标题 "寒拾\n5天前\n83" 已被滤除
+        self.assertEqual(sres.items[0].published_at, "2026-12-26T11:00:00+08:00")
+
+        # 5. Google News HTTP 429 标为 blocked 而非 error
+        def _raise_429(url: str, _timeout: int) -> str:
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+
+        g_adapter = GoogleNewsRssAdapter(
+            queries=[{"name": "en_test", "query": "CUDA", "hl": "en-US", "gl": "US", "ceid": "US:en"}],
+            fetcher=_raise_429,
+        )
+        gres = g_adapter.fetch(ctx)[0]
+        self.assertEqual(gres.status, "blocked")
+        self.assertEqual(gres.error_code, "rate_limited_429")
+
+        # 6. B站过滤物理科普“算子”误命中 & V2EX 过滤资深运维/高级前端社招
+        bili_payload = json.dumps(
+            {
+                "code": 0,
+                "data": {
+                    "list": [
+                        {
+                            "bvid": "BV1phys001",
+                            "title": "规范对称性与标准模型：场算子科普",
+                            "desc": "量子力学算子与希格斯机制",
+                            "tname": "科学科普",
+                            "pubdate": int(ref.timestamp()) - 3600,
+                            "owner": {"name": "物理UP", "mid": 1},
+                            "stat": {"view": 100, "like": 10, "reply": 1},
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+        )
+        b_items, _, _ = parse_bilibili_public_json(
+            bili_payload,
+            endpoint_name="knowledge_newlist",
+            captured_at=ctx.captured_at,
+            win_start=ref - dt.timedelta(hours=72),
+            effective_profile=prof,
+        )
+        self.assertEqual(b_items, [])
+
+        v2ex_payload = json.dumps(
+            [
+                {
+                    "id": 1267467,
+                    "title": "诚聘资深运维 | 5 年 + 经验 | K8s",
+                    "content": "需要 5 年以上 K8s 运维经验",
+                    "created": int(ref.timestamp()) - 3600,
+                    "member": {"username": "hr"},
+                    "replies": 2,
+                }
+            ],
+            ensure_ascii=False,
+        )
+        v_items = parse_v2ex_topics(
+            v2ex_payload,
+            node="jobs",
+            captured_at=ctx.captured_at,
+            win_start=ref - dt.timedelta(hours=72),
+            effective_profile=prof,
+        )
+        self.assertEqual(v_items, [])
+
 
 if __name__ == "__main__":
     unittest.main()

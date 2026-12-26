@@ -17,8 +17,12 @@ from .base import RunContext, SourceAdapter
 SHANGHAI_TZ = dt.timezone(dt.timedelta(hours=8))
 V2EX_RELEVANT_RE = re.compile(
     r"\b(AI\s*Infra|AI\s*Runtime|Agent\s*Runtime|AI\s*Systems|CUDA|Triton|GPU|Kernel|vLLM|SGLang|"
-    r"FlashAttention|CUTLASS|TensorRT|llama\.cpp|Agent|MCP|Sandbox|MicroVM|LLM|PyTorch|RL|MoE|NCCL|C\+\+|HPC|Ray|K8s)\b|"
-    r"大模型|推理|算子|显卡|运行时|资源调度|沙箱|多智能体|实习|面经|校招|秋招|春招|算法岗|基础设施|高性能计算|国产芯片|昇腾",
+    r"FlashAttention|CUTLASS|TensorRT|llama\.cpp|Agent|MCP|Sandbox|MicroVM|LLM|PyTorch|MoE|NCCL|HPC|Ray)\b|"
+    r"大模型|推理优化|大模型推理|算子|显卡|运行时|资源调度|沙箱|多智能体|实习|面经|校招|秋招|春招|算法岗|AI\s*基础设施|高性能计算|国产芯片|昇腾",
+    re.I,
+)
+V2EX_IRRELEVANT_JOB_RE = re.compile(
+    r"(高级前端|前端开发|资深运维|5\s*年\s*\+|8\s*年\s*\+|Java\s*架构师|PHP|测试工程师)",
     re.I,
 )
 V2EX_OVERSEAS_RE = re.compile(r"\b(remote\s*US|USA|Singapore|Japan|Europe|H1B|OPT|海外岗)\b|肉身出海|赴日|新加坡岗", re.I)
@@ -60,6 +64,10 @@ def parse_v2ex_topics(
 
         blob = f"{title}\n{content[:1200]}"
         if not V2EX_RELEVANT_RE.search(blob):
+            continue
+        if node in ("jobs", "career") and V2EX_IRRELEVANT_JOB_RE.search(title) and not re.search(
+            r"CUDA|vLLM|SGLang|GPU|Agent|大模型|推理|实习|校招", title, re.I
+        ):
             continue
         if node == "jobs" and not allow_overseas and V2EX_OVERSEAS_RE.search(blob):
             continue
