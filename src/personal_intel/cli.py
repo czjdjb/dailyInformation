@@ -176,7 +176,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                     feed_limit=int(social_cfg.get("feed_limit", 30)),
                     feed_scrolls=int(social_cfg.get("feed_scrolls", 3)),
                     search_enabled=bool(social_cfg.get("search_enabled", True)),
-                    expected_version=str(social_cfg.get("expected_version", "1.7.3")),
+                    expected_version=str(social_cfg.get("expected_version", "1.7.4")),
                     search_limit=int(social_cfg.get("search_limit", 10)),
                     read_top_n=int(social_cfg.get("read_top_n", 5)),
                     max_queries_per_site=int(social_cfg.get("max_queries_per_site", 2)),

@@ -1,4 +1,4 @@
-"""daily_social_reader 1.7.2 只读 MCP 客户端封装：支持首页刷流（social_feed）+ 搜索补盲漏斗模式。"""
+"""daily_social_reader 1.7.4 只读 MCP 客户端封装：严格单窗口复用、首页刷流（social_feed）+ 搜索补盲与跨站全局熔断。"""
 
 from __future__ import annotations
 
@@ -18,37 +18,60 @@ from ..rules import build_search_url, is_feed_card_promising, make_source_key, n
 from ..safety import patch_windows_no_window_popen, silent_subprocess_kwargs
 from .base import RunContext, SourceAdapter
 
-# 严格只读白名单（1.7.2 新增 social_feed 刷首页推荐流）
+# 严格只读白名单（1.7.2+ 支持 social_feed 刷首页推荐流）
 ALLOWED_MCP_TOOLS = frozenset({"social_status", "social_search", "social_read", "social_feed"})
-STOP_ERROR_CODES = frozenset(
+# 仅阻断当前站点的错误（例如小红书未登录，但知乎仍可在同一专用窗口继续）
+SITE_STOP_ERROR_CODES = frozenset(
     {
         "login_required",
         "login_or_verification_required",
         "verification_required",
+    }
+)
+# 触发跨站点全局熔断的窗口/连接/版本硬错误（任一站点命中即刻停止后续所有站点，严禁继续建窗）
+GLOBAL_STOP_ERROR_CODES = frozenset(
+    {
         "minimize_failed",
         "user_takeover",
         "window_restored",
         "version_mismatch",
+        "extension_disconnected",
+        "chrome_disconnected",
+        "mcp_unavailable",
     }
 )
+STOP_ERROR_CODES = SITE_STOP_ERROR_CODES | GLOBAL_STOP_ERROR_CODES
+GLOBAL_STOP_NEEDLES = (
+    "minimized window unavailable",
+    "taken over",
+    "reload the minimized-window extension",
+    "chrome disconnected",
+    "another read is in progress",
+    "no response. check that the extension",
+    "disconnected",
+)
+
+
+def _is_global_stop_error(err: str | None) -> bool:
+    if not err:
+        return False
+    if err in GLOBAL_STOP_ERROR_CODES:
+        return True
+    low = err.lower()
+    return any(needle in low for needle in GLOBAL_STOP_NEEDLES)
 
 
 def _is_stop_error(err: str | None) -> bool:
     if not err:
         return False
-    if err in STOP_ERROR_CODES:
-        return True
-    low = err.lower()
-    return any(
-        needle in low
-        for needle in (
-            "minimized window unavailable",
-            "taken over",
-            "reload the minimized-window extension",
-            "chrome disconnected",
-            "another read is in progress",
-        )
-    )
+    return err in STOP_ERROR_CODES or _is_global_stop_error(err)
+
+
+def _parse_semver(raw: str) -> tuple[int, ...] | None:
+    m = re.fullmatch(r"\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*", str(raw or ""))
+    if not m:
+        return None
+    return tuple(int(g or 0) for g in m.groups())
 
 
 class SocialReaderClient(Protocol):
@@ -212,7 +235,7 @@ def _candidate_freshness_key(mode_tag: str, site: str, raw: dict[str, Any], ref_
 def validate_social_status(
     status: dict[str, Any],
     *,
-    expected_version: str = "1.7.2",
+    expected_version: str = "1.7.4",
     require_feed: bool = False,
 ) -> tuple[bool, str | None, str]:
     """严格核验最小化独立窗口前提，任一项不符立即阻止访问网站。"""
@@ -222,12 +245,20 @@ def validate_social_status(
     if not status.get("connected"):
         return False, "extension_disconnected", "双站扩展未连接，跳过站内访问"
     version = str(status.get("version") or "")
-    allowed = {expected_version} if require_feed else {expected_version, "1.7.1", "1.7.2"}
-    if version not in allowed:
+    cur_ver = _parse_semver(version)
+    exp_ver = _parse_semver(expected_version)
+    min_feed_ver = (1, 7, 2)
+    version_ok = (
+        cur_ver is not None
+        and exp_ver is not None
+        and cur_ver >= exp_ver
+        and (not require_feed or cur_ver >= min_feed_ver)
+    )
+    if not version_ok:
         return (
             False,
             "version_mismatch",
-            f"扩展版本为 {version}，要求 {expected_version}（请在 chrome://extensions 手动刷新扩展）",
+            f"扩展版本为 {version or 'unknown'}，要求 >= {expected_version}（请在 chrome://extensions 手动刷新扩展）",
         )
     if status.get("window_mode") != "dedicated_window":
         return False, "invalid_window_mode", f"window_mode={status.get('window_mode')}，拒绝回退到非独立窗口模式"
@@ -375,7 +406,7 @@ class StdioSocialMcpClient:
 
 
 class SocialMcpAdapter(SourceAdapter):
-    """复用 daily_social_reader 1.7.2：首页推荐流漏斗初筛为主 + 轻量搜索补盲，只对精选读取正文与评论。"""
+    """复用 daily_social_reader 1.7.4：严格单窗口复用、首页推荐流漏斗初筛为主 + 轻量搜索补盲，只对精选读取正文与评论。"""
 
     source_kind = "social"
 
@@ -389,7 +420,7 @@ class SocialMcpAdapter(SourceAdapter):
         feed_scrolls: int = 3,
         search_enabled: bool = True,
         queries_by_site: dict[str, list[str]] | None = None,
-        expected_version: str = "1.7.2",
+        expected_version: str = "1.7.4",
         search_limit: int = 10,
         read_top_n: int = 5,
         max_queries_per_site: int = 2,
@@ -474,10 +505,24 @@ class SocialMcpAdapter(SourceAdapter):
 
         results: list[SourceRunResult] = []
         default_queries = self._build_queries(ctx)
+        global_stop_code: str | None = None
+        global_stop_detail: str | None = None
 
         for site in self._sites:
-            t0 = time.perf_counter()
             source_id = f"social:{site}"
+            if global_stop_code:
+                results.append(
+                    SourceRunResult(
+                        source_id=source_id,
+                        platform=site,
+                        status="blocked",
+                        error_code=global_stop_code,
+                        error_detail=f"前序站点触发全局窗口/连接熔断，已跳过本站点: {global_stop_detail or global_stop_code}",
+                    )
+                )
+                continue
+
+            t0 = time.perf_counter()
             candidates: list[tuple[str, dict[str, Any]]] = []
             seen_keys: set[str] = set()
             blocked_code: str | None = None
@@ -496,17 +541,24 @@ class SocialMcpAdapter(SourceAdapter):
                 except Exception as exc:
                     blocked_code = "feed_exception"
                     blocked_detail = str(exc)
+                    global_stop_code = blocked_code
+                    global_stop_detail = blocked_detail
                     fr = {}
 
                 if not blocked_code:
                     ferr = _extract_error_code(fr)
                     if ferr:
-                        # 仅遇登录/验证/最小化失败/版本错等硬阻断才停整站；若首页仅页面超时，允许降级继续轻量搜索补盲但必须留痕
-                        if _is_stop_error(ferr) or not self._search_enabled:
+                        detail_msg = str(fr.get("detail") or fr.get("message") or ferr)
+                        if _is_global_stop_error(ferr):
                             blocked_code = ferr
-                            blocked_detail = str(fr.get("detail") or fr.get("message") or ferr)
+                            blocked_detail = detail_msg
+                            global_stop_code = ferr
+                            global_stop_detail = detail_msg
+                        elif _is_stop_error(ferr) or not self._search_enabled:
+                            blocked_code = ferr
+                            blocked_detail = detail_msg
                         else:
-                            feed_warning = str(fr.get("detail") or fr.get("message") or ferr)
+                            feed_warning = detail_msg
                     else:
                         for raw in fr.get("items") or []:
                             # 漏斗初筛：无关生活帖/强广告在进详情页前直接过滤，绝不点击
@@ -526,7 +578,7 @@ class SocialMcpAdapter(SourceAdapter):
                             seen_keys.add(skey)
                             candidates.append(("feed", raw_copy))
 
-            # 第 2 步：轻量搜索补盲（若首页未被风控/登录阻断）
+            # 第 2 步：轻量搜索补盲（若首页未被风控/登录/窗口熔断阻断）
             if not blocked_code and self._search_enabled:
                 queries = (
                     self._queries_by_site.get(site, default_queries)
@@ -544,11 +596,16 @@ class SocialMcpAdapter(SourceAdapter):
                     except Exception as exc:
                         blocked_code = "search_exception"
                         blocked_detail = str(exc)
+                        global_stop_code = blocked_code
+                        global_stop_detail = blocked_detail
                         break
                     serr = _extract_error_code(sr)
                     if serr:
                         blocked_code = serr
                         blocked_detail = str(sr.get("detail") or sr.get("message") or serr)
+                        if _is_global_stop_error(serr):
+                            global_stop_code = serr
+                            global_stop_detail = blocked_detail
                         break
                     for raw in sr.get("items") or []:
                         cleaned_t = _clean_social_title(str(raw.get("title") or ""), str(raw.get("author") or ""))
@@ -589,12 +646,19 @@ class SocialMcpAdapter(SourceAdapter):
 
                 if not blocked_code and read_count < self._read_top_n and url:
                     read_count += 1
+                    read_exc = False
                     try:
                         detail = self._client.social_read(url=url)
                     except Exception as exc:
                         detail = {"error": str(exc)}
+                        read_exc = True
                     d_err = _extract_error_code(detail)
-                    if _is_stop_error(d_err):
+                    if read_exc or _is_global_stop_error(d_err):
+                        blocked_code = d_err or "read_exception"
+                        blocked_detail = str(detail.get("detail") or blocked_code)
+                        global_stop_code = blocked_code
+                        global_stop_detail = blocked_detail
+                    elif _is_stop_error(d_err):
                         blocked_code = d_err
                         blocked_detail = str(detail.get("detail") or d_err)
                     elif not d_err:

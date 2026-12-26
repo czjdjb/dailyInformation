@@ -2029,6 +2029,148 @@ class Stage1AcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(v_items, [])
 
+    # 验收 20：1.7.4 严格单窗口版本拦截 + 跨站点窗口硬错误全局熔断（区分单站登录墙与全局窗口失效）
+    def test_20_single_window_guard_and_cross_site_circuit_breaker(self) -> None:
+        from personal_intel.adapters.base import RunContext
+        from personal_intel.adapters.social_mcp_adapter import SocialMcpAdapter, validate_social_status
+
+        prof = json.loads(EXAMPLE_PROFILE.read_text(encoding="utf-8"))
+        ctx = RunContext(
+            run_id="r20",
+            run_date="2026-12-26",
+            timezone="Asia/Shanghai",
+            window_start="2026-12-25T22:00:00+08:00",
+            window_end="2026-12-26T22:00:00+08:00",
+            captured_at="2026-12-26T22:00:00+08:00",
+            effective_profile=prof,
+            settings=self.settings,
+        )
+
+        # 1. 版本号门禁：要求 1.7.4 时必须拦截旧版 1.7.3（无论是否启用 feed），放行 1.7.4 / 1.7.5
+        base_status = {
+            "connected": True,
+            "window_mode": "dedicated_window",
+            "minimize_required": True,
+            "busy": False,
+            "managed_windows": 0,
+        }
+        for req_feed in (False, True):
+            ok_old, code_old, _ = validate_social_status(
+                {**base_status, "version": "1.7.3"},
+                expected_version="1.7.4",
+                require_feed=req_feed,
+            )
+            self.assertFalse(ok_old)
+            self.assertEqual(code_old, "version_mismatch")
+        for ver_ok in ("1.7.4", "1.7.5"):
+            ok_new, code_new, _ = validate_social_status(
+                {**base_status, "version": ver_ok},
+                expected_version="1.7.4",
+                require_feed=True,
+            )
+            self.assertTrue(ok_new)
+            self.assertIsNone(code_new)
+
+        # 2. 全局窗口熔断：小红书 feed 遇窗口不可用 -> 立即中止小红书且知乎 0 次调用
+        cli_win_fail = _MockSocialClient(
+            status_payload={**base_status, "version": "1.7.4"},
+            feed_by_site={
+                "xiaohongshu": {"error": "Minimized window unavailable or taken over. Read stopped."},
+                "zhihu": {"items": [{"title": "不应被访问", "url": "https://zhuanlan.zhihu.com/p/12345"}]},
+            },
+            search_by_site={"xiaohongshu": {"items": []}, "zhihu": {"items": []}},
+        )
+        res_win = SocialMcpAdapter(
+            cli_win_fail,
+            sites=["xiaohongshu", "zhihu"],
+            expected_version="1.7.4",
+            queries_by_site={"xiaohongshu": ["CUDA 实习"], "zhihu": ["AI Infra 面经"]},
+        ).fetch(ctx)
+        self.assertEqual([r.status for r in res_win], ["blocked", "blocked"])
+        self.assertEqual(cli_win_fail.feed_calls, ["xiaohongshu"])
+        self.assertEqual(cli_win_fail.search_calls, [])
+        self.assertEqual(cli_win_fail.read_calls, [])
+
+        # 3. 详情页读取中途触发窗口接管 -> 停止本站点剩余 read，且后续知乎 0 次调用
+        cli_mid_takeover = _MockSocialClient(
+            status_payload={**base_status, "version": "1.7.4"},
+            feed_by_site={
+                "xiaohongshu": {
+                    "items": [
+                        {
+                            "post_id": "aaaa00000000000000000011",
+                            "title": "字节 CUDA 推理实习一面面经",
+                            "url": "https://www.xiaohongshu.com/explore/aaaa00000000000000000011",
+                            "date": "1小时前",
+                        },
+                        {
+                            "post_id": "aaaa00000000000000000012",
+                            "title": "腾讯 Triton 算子优化面经",
+                            "url": "https://www.xiaohongshu.com/explore/aaaa00000000000000000012",
+                            "date": "2小时前",
+                        },
+                    ]
+                },
+                "zhihu": {"items": [{"title": "不应触发的知乎首页", "url": "https://zhuanlan.zhihu.com/p/99999"}]},
+            },
+            read_by_url={
+                "https://www.xiaohongshu.com/explore/aaaa00000000000000000011": {
+                    "error": "Minimized window unavailable or taken over. Read stopped."
+                },
+                "https://www.xiaohongshu.com/explore/aaaa00000000000000000012": {
+                    "title": "不应被读到",
+                    "text": "不应触发第二次 read",
+                },
+            },
+        )
+        res_mid = SocialMcpAdapter(
+            cli_mid_takeover,
+            sites=["xiaohongshu", "zhihu"],
+            search_enabled=False,
+            expected_version="1.7.4",
+            read_top_n=2,
+        ).fetch(ctx)
+        self.assertEqual(res_mid[0].status, "partial")
+        self.assertEqual(res_mid[1].status, "blocked")
+        self.assertEqual(cli_mid_takeover.feed_calls, ["xiaohongshu"])
+        self.assertEqual(len(cli_mid_takeover.read_calls), 1)
+
+        # 4. 单站登录墙仅停当前站，知乎仍可在同一会话继续正常采集
+        cli_site_only = _MockSocialClient(
+            status_payload={**base_status, "version": "1.7.4"},
+            feed_by_site={
+                "xiaohongshu": {"error": "login_required"},
+                "zhihu": {
+                    "items": [
+                        {
+                            "post_id": "880099",
+                            "title": "vLLM PagedAttention 与 CUDA Graph 推理优化复盘",
+                            "url": "https://zhuanlan.zhihu.com/p/880099",
+                        }
+                    ]
+                },
+            },
+            read_by_url={
+                "https://zhuanlan.zhihu.com/p/880099": {
+                    "title": "vLLM PagedAttention 与 CUDA Graph 推理优化复盘",
+                    "text": "实测 KV cache 分页调度与 CUDA Graph 延迟对比。",
+                    "date": "编辑于 2026-12-26 20:00・北京",
+                    "comments": [],
+                }
+            },
+        )
+        res_site = SocialMcpAdapter(
+            cli_site_only,
+            sites=["xiaohongshu", "zhihu"],
+            search_enabled=False,
+            expected_version="1.7.4",
+            read_top_n=2,
+        ).fetch(ctx)
+        self.assertEqual(res_site[0].status, "blocked")
+        self.assertEqual(res_site[1].status, "ok")
+        self.assertEqual(cli_site_only.feed_calls, ["xiaohongshu", "zhihu"])
+        self.assertEqual(cli_site_only.read_calls, ["https://zhuanlan.zhihu.com/p/880099"])
+
 
 if __name__ == "__main__":
     unittest.main()

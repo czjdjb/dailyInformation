@@ -94,7 +94,7 @@
     "enabled": false,
     "python_exe": "D:/chatgpt/local-tools/runtime/python-env/Scripts/python.exe",
     "server_script": "D:/chatgpt/local-tools/social-reader/server.py",
-    "expected_version": "1.7.3",
+    "expected_version": "1.7.4",
     "sites": ["xiaohongshu", "zhihu"],
     "feed_enabled": true,
     "feed_limit": 30,
