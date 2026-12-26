@@ -264,6 +264,7 @@ class SocialMcpAdapter(SourceAdapter):
         expected_version: str = "1.7.2",
         search_limit: int = 10,
         read_top_n: int = 5,
+        max_queries_per_site: int = 2,
     ) -> None:
         self._client = client
         self._sites = sites or ["xiaohongshu", "zhihu"]
@@ -275,12 +276,13 @@ class SocialMcpAdapter(SourceAdapter):
         self._expected_version = expected_version
         self._search_limit = search_limit
         self._read_top_n = read_top_n
+        self._max_queries_per_site = max(1, int(max_queries_per_site))
 
     def _build_queries(self, ctx: RunContext) -> list[str]:
         career = ctx.effective_profile.get("lanes", {}).get("career", {})
         if not career.get("enabled", True):
             return []
-        terms = career.get("terms", [])[:2]
+        terms = career.get("terms", [])[: self._max_queries_per_site]
         angles = career.get("angles", [])[:1]
         if not terms:
             return []

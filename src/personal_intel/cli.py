@@ -179,6 +179,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
                     expected_version=str(social_cfg.get("expected_version", "1.7.3")),
                     search_limit=int(social_cfg.get("search_limit", 10)),
                     read_top_n=int(social_cfg.get("read_top_n", 5)),
+                    max_queries_per_site=int(social_cfg.get("max_queries_per_site", 2)),
                 )
             )
 
@@ -200,6 +201,7 @@ def _cmd_collect(args: argparse.Namespace, settings: dict[str, Any]) -> int:
         output_root=effective_output_root,
         db_path=effective_db_path,
         only_kind=args.only,
+        force_social=bool(getattr(args, "force_social", False)),
     )
     _print_json(summary)
     return 0
@@ -473,6 +475,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--profile-file", help="隔离偏好配置路径")
     p_col.add_argument("--output-root", help="覆盖输出根目录")
     p_col.add_argument("--only", choices=["all", "public", "social"], default="all")
+    p_col.add_argument(
+        "--force-social",
+        action="store_true",
+        help="高压内存（非极危）下仍强制执行双站只读采集（极危仍会安全退让）",
+    )
 
     p_sync = sub.add_parser("sync-report", help="只读同步 生成报告 目录映射至 SQLite")
     p_sync.add_argument("--report-dir", required=True, help="例如 D:\\dailyInformation\\每日报告\\生成报告\\2026-12-25")

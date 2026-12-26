@@ -56,6 +56,7 @@ def run_collection(
     db_path: str | Path | None = None,
     memory_status: MemoryStatus | None = None,
     only_kind: str = "all",  # all | public | social
+    force_social: bool = False,
     run_id: str | None = None,
     captured_at: str | None = None,
 ) -> dict[str, Any]:
@@ -131,7 +132,7 @@ def run_collection(
                 kind = getattr(adapter, "source_kind", "public")
                 if only_kind != "all" and kind != only_kind:
                     continue
-                if kind == "social" and not mem_decision.allow_social:
+                if kind == "social" and not mem_decision.allow_social and not force_social:
                     skipped = SourceRunResult(
                         source_id=f"social:{adapter.__class__.__name__}",
                         platform="social",
